@@ -109,7 +109,12 @@ def call_gemini(prompt: str) -> dict:
 
     last_err = None
     for attempt in range(3):
-        res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=60)
+        res = requests.post(
+    url,
+    params={"key": GEMINI_API_KEY},
+    json=payload,
+    timeout=(5, 15),
+)
         if res.ok:
             body = res.json()
             text = (
