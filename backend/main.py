@@ -13,20 +13,22 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://xqiserrafmkxzssvydrw.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "sb_publishable_KLcDmdZQFmh1RBTjvJf4uw_VUP1p5gx")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
-FAULT_IDS = {
-    "dhcp": "IP 주소 자동 할당 실패 (DHCP)",
-    "dns": "도메인 이름 확인 실패 (DNS)",
-    "ap_down": "무선 AP 오프라인",
-    "weak": "무선 신호 약함·채널 간섭",
-    "auth": "무선 인증 실패 (802.1X·비밀번호)",
-    "conflict": "IP 주소 충돌",
-    "link": "유선 연결 끊김 (케이블·포트)",
-    "loop": "네트워크 루프 (브로드캐스트 폭주)",
-    "bandwidth": "대역폭 포화 (속도 저하)",
-    "isp": "외부 인터넷 회선 장애",
-    "hw": "네트워크 장비 고장 (전원·과열)",
-    "block": "사이트 접속 차단 (보안 정책)",
+FAULT_META = {
+    "dhcp": {"name": "IP 주소 자동 할당 실패 (DHCP)", "cat": "유선·무선", "minutes": 10, "level": "쉬움", "auto": "DHCP 리스 갱신 및 임대 풀 점검", "onsite": False},
+    "dns": {"name": "도메인 이름 확인 실패 (DNS)", "cat": "서비스", "minutes": 10, "level": "쉬움", "auto": "DNS 캐시 초기화 및 리졸버 전환", "onsite": False},
+    "ap_down": {"name": "무선 AP 오프라인", "cat": "무선", "minutes": 20, "level": "보통", "auto": "AP 원격 재부팅", "onsite": True},
+    "weak": {"name": "무선 신호 약함·채널 간섭", "cat": "무선", "minutes": 15, "level": "보통", "auto": "채널/출력 자동 최적화", "onsite": False},
+    "auth": {"name": "무선 인증 실패 (802.1X·비밀번호)", "cat": "무선", "minutes": 15, "level": "보통", "auto": None, "onsite": False},
+    "conflict": {"name": "IP 주소 충돌", "cat": "유선·무선", "minutes": 15, "level": "보통", "auto": "ARP 테이블 갱신 및 충돌 IP 회수", "onsite": False},
+    "link": {"name": "유선 연결 끊김 (케이블·포트)", "cat": "유선", "minutes": 20, "level": "보통", "auto": "스위치 포트 리셋(Bounce)", "onsite": True},
+    "loop": {"name": "네트워크 루프 (브로드캐스트 폭주)", "cat": "장비", "minutes": 25, "level": "어려움", "auto": "폭주 포트 임시 차단(Err-Disable 해제)", "onsite": True},
+    "bandwidth": {"name": "대역폭 포화 (속도 저하)", "cat": "서비스", "minutes": 15, "level": "보통", "auto": "QoS 대역폭 제한 적용", "onsite": False},
+    "isp": {"name": "외부 인터넷 회선 장애", "cat": "장비", "minutes": 40, "level": "어려움", "auto": None, "onsite": True},
+    "hw": {"name": "네트워크 장비 고장 (전원·과열)", "cat": "장비", "minutes": 60, "level": "어려움", "auto": None, "onsite": True},
+    "block": {"name": "사이트 접속 차단 (보안 정책)", "cat": "서비스", "minutes": 10, "level": "쉬움", "auto": None, "onsite": False},
 }
 
 
@@ -83,11 +85,40 @@ class RecordPatch(BaseModel):
     confidence: int | None = None
 
 
+def call_gemini(prompt: str) -> dict:
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY 환경 변수가 설정되지 않았습니다.")
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+        },
+    }
+    res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=25)
+    if not res.ok:
+        raise RuntimeError(f"Gemini API 오류 ({res.status_code}): {res.text[:300]}")
+
+    body = res.json()
+    text = (
+        body.get("candidates", [{}])[0]
+        .get("content", {})
+        .get("parts", [{}])[0]
+        .get("text", "")
+    )
+    if not text:
+        raise RuntimeError("Gemini 응답 텍스트가 비어 있습니다.")
+    return json.loads(text)
+
+
 @app.get("/api/health")
 def health():
     return {
         "ok": True,
-        "openai": bool(os.getenv("OPENAI_API_KEY")),
+        "gemini": bool(GEMINI_API_KEY),
+        "model": GEMINI_MODEL,
         "supabase": bool(SUPABASE_URL and SUPABASE_KEY),
     }
 
@@ -95,63 +126,81 @@ def health():
 @app.post("/api/analyze")
 def analyze(req: AnalyzeIn):
     message = req.message.strip()[:2000]
-    log_lines = [l for l in req.log.splitlines() if any(k in l.upper() for k in ("ERROR", "WARN", "%LINK", "FAIL"))][:80]
+    log_lines = [
+        l for l in req.log.splitlines()
+        if any(k in l.upper() for k in ("ERROR", "WARN", "%LINK", "FAIL", "DHCP", "DNS", "TIMEOUT"))
+    ][:80]
 
-    from openai import OpenAI
-
-    client = OpenAI()
+    fault_choices = {k: v["name"] for k, v in FAULT_META.items()}
     prompt = f"""당신은 학교 네트워크 유지보수 전문가입니다.
 아래 장애 접수 내용을 보고 가장 가능성 높은 장애 유형 하나를 고르세요.
-가능한 유형(id: 이름): {json.dumps(FAULT_IDS, ensure_ascii=False)}
+가능한 유형(id: 이름): {json.dumps(fault_choices, ensure_ascii=False)}
 
+[학교/장소] {req.school or "미지정"} / {req.place or "미지정"}
 [증상 선택] {", ".join(req.symptoms) or "없음"}
 [설명] {message or "없음"}
 [로그 오류 줄]
 {chr(10).join(log_lines) or "없음"}
 
-JSON으로만 답하세요:
-{{"fault_id": "위 id 중 하나", "confidence": 0~100 정수, "cause": "비전문가용 원인 설명 2문장",
-  "steps": ["교사도 따라 할 수 있는 해결 단계", "..."], "evidence": ["판단 근거 키워드", "..."]}}"""
-
-    res = client.chat.completions.create(
-        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object"},
-        temperature=0.2,
-    )
-    data = json.loads(res.choices[0].message.content)
-    if data.get("fault_id") not in FAULT_IDS:
-        data["fault_id"] = "bandwidth"
-        data["confidence"] = min(int(data.get("confidence", 40)), 40)
-
-    fault_id = data["fault_id"]
-    fault_name = FAULT_IDS.get(fault_id, "원인 미상")
-    conf = int(data.get("confidence", 80))
+반드시 아래 JSON 형식으로만 답하세요:
+{{
+  "fault_id": "위 id 중 하나",
+  "confidence": 85,
+  "cause": "비전문가용 원인 설명 2문장",
+  "steps": ["교사도 따라 할 수 있는 해결 단계 1", "해결 단계 2"],
+  "evidence": ["판단 근거 키워드1", "판단 근거 키워드2"]
+}}"""
 
     try:
-        sb_request(
-            "POST",
-            "incident_records",
-            payload={
-                "id": "R" + uuid.uuid4().hex[:8],
-                "date": datetime.now(timezone.utc).isoformat(),
-                "school": req.school,
-                "place": req.place,
-                "fault_id": fault_id,
-                "fault_name": fault_name,
-                "message": message or ", ".join(req.symptoms),
-                "status": "진행 중",
-                "minutes": None,
-                "confidence": conf,
-                "by_role": req.by or "교사",
-                "ticket": None,
-                "tel": None,
-            },
-        )
-    except Exception:
-        pass
+        ai = call_gemini(prompt)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
-    return data
+    fault_id = ai.get("fault_id")
+    if fault_id not in FAULT_META:
+        fault_id = "dhcp" if "DHCP" in (message + "\n".join(log_lines)).upper() else "bandwidth"
+
+    meta = FAULT_META[fault_id]
+    try:
+        conf = max(1, min(99, int(ai.get("confidence", 80))))
+    except (TypeError, ValueError):
+        conf = 80
+
+    cause = str(ai.get("cause") or "네트워크 경로 또는 설정 점검이 필요한 상태입니다.").strip()
+    steps = ai.get("steps")
+    if not isinstance(steps, list) or not steps:
+        steps = [
+            "해당 교실/구역의 AP 또는 스위치 전원 및 케이블 연결 상태를 확인합니다.",
+            "단말기 Wi-Fi 또는 랜선을 껐다가 다시 연결해 IP 할당 상태를 확인합니다.",
+        ]
+    else:
+        steps = [str(s) for s in steps[:6]]
+
+    evidence = ai.get("evidence")
+    if not isinstance(evidence, list) or not evidence:
+        evidence = req.symptoms or (log_lines[:2] if log_lines else [fault_id])
+    else:
+        evidence = [str(ev) for ev in evidence[:5]]
+
+    candidate = {
+        "id": fault_id,
+        "name": meta["name"],
+        "cat": meta["cat"],
+        "confidence": conf,
+        "minutes": meta["minutes"],
+        "level": meta["level"],
+        "cause": cause,
+        "evidence": evidence,
+        "steps": steps,
+        "auto": meta["auto"],
+        "onsite": meta["onsite"],
+    }
+
+    return {
+        "matched": True,
+        "engine": "server",
+        "candidates": [candidate],
+    }
 
 
 @app.get("/api/records")
