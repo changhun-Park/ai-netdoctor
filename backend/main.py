@@ -90,6 +90,9 @@ class RecordPatch(BaseModel):
     confidence: int | None = None
 
 
+import time
+
+
 def call_gemini(prompt: str) -> dict:
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY 환경 변수가 설정되지 않았습니다.")
@@ -100,23 +103,32 @@ def call_gemini(prompt: str) -> dict:
         "generationConfig": {
             "temperature": 0.2,
             "responseMimeType": "application/json",
+            "thinkingConfig": {"thinkingBudget": 0},
         },
     }
-    res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=60)
-    if not res.ok:
-        raise RuntimeError(f"Gemini API 오류 ({res.status_code}): {res.text[:300]}")
 
-    body = res.json()
-    text = (
-        body.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "")
-    )
-    if not text:
-        raise RuntimeError("Gemini 응답 텍스트가 비어 있습니다.")
-    return json.loads(text)
+    last_err = None
+    for attempt in range(3):
+        res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=60)
+        if res.ok:
+            body = res.json()
+            text = (
+                body.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+            if not text:
+                raise RuntimeError("Gemini 응답 텍스트가 비어 있습니다.")
+            return json.loads(text)
 
+        last_err = f"Gemini API 오류 ({res.status_code}): {res.text[:300]}"
+        if res.status_code in (503, 429) and attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+            continue
+        raise RuntimeError(last_err)
+
+    raise RuntimeError(last_err or "Gemini 호출 실패")
 
 @app.get("/api/health")
 def health():
