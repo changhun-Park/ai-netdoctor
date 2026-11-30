@@ -19,7 +19,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://xqiserrafmkxzssvydrw.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "sb_publishable_KLcDmdZQFmh1RBTjvJf4uw_VUP1p5gx")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
 
 FAULT_META = {
     "dhcp": {"name": "IP 주소 자동 할당 실패 (DHCP)", "cat": "유선·무선", "minutes": 10, "level": "쉬움", "auto": "DHCP 리스 갱신 및 임대 풀 점검", "onsite": False},
