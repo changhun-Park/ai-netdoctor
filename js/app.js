@@ -1156,7 +1156,7 @@
         ${f.onsite ? `<span class="pill bad">현장 점검 필요 가능성 높음</span>` : `<span class="pill ok">현장 출동 불필요</span>`}
       </div>
       <div class="cause">${esc(f.cause)}</div>
-      <p class="evid">판단 근거: ${f.evidence.map((e) => `<code>${esc(e)}</code>`).join(" ")} · 분석 엔진: ${res.engine === "server" ? "OpenAI API (서버)" : "내장 지식 엔진"}</p>
+      <p class="evid">판단 근거: ${f.evidence.map((e) => `<code>${esc(e)}</code>`).join(" ")} · 분석 엔진: ${res.engine === "server" ? "Gemini API (서버)" : "내장 지식 엔진"}</p>
       <h3 style="margin-top:22px;font-size:17px">단계별 해결 방법</h3>
       <ol class="checklist">${f.steps.map((s, i) => `<li><input type="checkbox" id="ck${i}" /><label for="ck${i}"><span>${esc(s)}</span></label></li>`).join("")}</ol>
       <div class="progress-line"><span id="ckText">0 / ${f.steps.length} 단계 완료</span><span>접수 번호 ${esc(rec.id)}</span></div>
