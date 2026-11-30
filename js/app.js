@@ -1095,7 +1095,30 @@
     r.innerHTML = `<h2>분석 중입니다</h2><div class="pipeline">${stages.map((s) => `<div><i></i>${s}</div>`).join("")}</div>`;
     if (window.innerWidth < 1080) r.scrollIntoView({ behavior: "smooth", block: "start" });
     const rows = $$(".pipeline div", r);
-    const resultP = window.Engine.diagnose({ message, symptoms, log: dxLog });
+
+    const base = apiBase();
+    const school = $("#dxSchool").value;
+    const place = $("#dxPlace").value;
+
+    const resultP = (async () => {
+      if (base) {
+        try {
+          const res = await fetch(`${base}/api/analyze`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ school, place, message, symptoms, log: dxLog }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            return { ...data, engine: data.engine || "server" };
+          }
+        } catch (err) {
+          console.warn("서버 AI 분석 실패, 로컬 엔진으로 대체:", err);
+        }
+      }
+      return window.Engine.diagnose({ message, symptoms, log: dxLog });
+    })();
+
     for (let i = 0; i < rows.length; i++) {
       rows[i].classList.add("run");
       await sleep(420);
@@ -1105,7 +1128,7 @@
     running = false;
     $("#dxBtn").disabled = false;
     store.del("draft");
-    showResult(result, { message, symptoms, school: $("#dxSchool").value, place: $("#dxPlace").value });
+    showResult(result, { message, symptoms, school, place });
   }
 
   function showResult(res, input) {

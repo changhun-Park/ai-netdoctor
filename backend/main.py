@@ -239,9 +239,3 @@ def get_bootstrap():
         "places": [p["name"] for p in places],
         "notices": [{"id": n["id"], "date": n["notice_date"], "title": n["title"]} for n in notices],
     }
-
-from pathlib import Path
-from fastapi.staticfiles import StaticFiles
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-app.mount("/", StaticFiles(directory=str(ROOT_DIR), html=True), name="static")
