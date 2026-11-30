@@ -2,14 +2,19 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 app = FastAPI(title="AI 넷닥터 분석 서버")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://xqiserrafmkxzssvydrw.supabase.co").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "sb_publishable_KLcDmdZQFmh1RBTjvJf4uw_VUP1p5gx")
@@ -288,3 +293,15 @@ def get_bootstrap():
         "places": [p["name"] for p in places],
         "notices": [{"id": n["id"], "date": n["notice_date"], "title": n["title"]} for n in notices],
     }
+
+
+@app.get("/")
+def serve_index():
+    index_file = BASE_DIR / "index.html"
+    if index_file.exists():
+        return FileResponse(index_file)
+    return {"ok": True, "message": "AI 넷닥터 API 서버 실행 중"}
+
+
+if BASE_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
