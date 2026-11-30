@@ -102,7 +102,7 @@ def call_gemini(prompt: str) -> dict:
             "responseMimeType": "application/json",
         },
     }
-    res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=25)
+    res = requests.post(url, params={"key": GEMINI_API_KEY}, json=payload, timeout=60)
     if not res.ok:
         raise RuntimeError(f"Gemini API 오류 ({res.status_code}): {res.text[:300]}")
 
