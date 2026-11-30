@@ -6,7 +6,7 @@
 /* 설정: FastAPI 서버를 띄웠다면 주소를 넣으세요 (예: "http://localhost:8000")
    비워두면 브라우저 안의 분석 엔진(engine.js)이 대신 동작합니다. */
 window.CONFIG = {
-  API_BASE: "https://ai-netdoctor.onrender.com", // FastAPI 서버 주소가 있으면 "http://localhost:8000" 입력
+  API_BASE: "", // FastAPI 서버 주소가 있으면 "http://localhost:8000" 입력
   SITE_NAME: "AI 넷닥터",
   SUPABASE_REST_URL: "https://xqiserrafmkxzssvydrw.supabase.co/rest/v1",
   SUPABASE_KEY: "sb_publishable_KLcDmdZQFmh1RBTjvJf4uw_VUP1p5gx",
