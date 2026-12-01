@@ -811,7 +811,6 @@
       poes.forEach((p, idx) => poeChildren.set(p.id || `poe_${fIdx}_${idx}`, []));
       const unlinkedAps = [];
 
-      // 지정된 상위 PoE에만 고정 연결 (새 AP 추가 시 기존 AP가 다른 PoE로 이동하지 않음)
       aps.forEach((ap) => {
         let matchedPoe = poes.find((p) => p.id && ap.parentId && p.id === ap.parentId);
         if (!matchedPoe && ap.parentLabel) {
