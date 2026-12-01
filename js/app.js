@@ -299,7 +299,7 @@
     },
   };
 
-  /* ---------- 학교별 교실/장비 목록 (places: id, name, school) ---------- */
+  /* ---------- 학교별 장비/교실 목록 (devices 테이블 연동) ---------- */
   const FLOOR_SWITCH = {
     "1층": { id: "f1", label: "1층 라인", y: 130, baseX: 390 },
     "2층": { id: "f2", label: "2층 라인", y: 265, baseX: 390 },
@@ -427,12 +427,54 @@
       if (!sc) return [];
       try {
         if (SB.enabled()) {
-          const rows = await SB.req("GET", "places", {
-            query: `?select=id,name,school&school=eq.${encodeURIComponent(sc)}&order=id.asc`,
+          const rows = await SB.req("GET", "devices", {
+            query: `?select=id,name,school,device_type,code,floor,parent_poe&school=eq.${encodeURIComponent(sc)}&order=id.asc`,
           });
           if (Array.isArray(rows)) {
             const names = rows.map((r) => r.name).filter(Boolean);
             setPlacesForSchool(sc, names);
+
+            const restored = [];
+            rows.forEach((r, idx) => {
+              const parsed = parseDeviceFromPlaceName(r.name);
+              const devType = r.device_type === "poe" || r.device_type === "ap"
+                ? (r.device_type === "poe" ? "PoE 스위치" : "무선 AP")
+                : (parsed?.device || null);
+              if (!devType) return;
+
+              const code = (r.code || parsed?.code || "").toUpperCase();
+              const cleanName = String(r.name || "")
+                .replace(/^(PoE-\d+|AP-\d+)\s*/i, "")
+                .replace(/^\((.*)\)$/, "$1")
+                .trim() || parsed?.place || code;
+              const floor = r.floor || parsed?.floor || "2층";
+              const sw = FLOOR_SWITCH[floor] || FLOOR_SWITCH["2층"];
+              const isPoe = devType === "PoE 스위치";
+              const parentCode = r.parent_poe || "";
+
+              restored.push({
+                id: r.id ? `db_${r.id}` : `db_idx_${idx}`,
+                code,
+                parentId: isPoe ? sw.id : "",
+                parentLabel: isPoe ? sw.label : parentCode,
+                school: sc,
+                floor,
+                switchId: sw.id,
+                x: sw.baseX,
+                y: sw.y,
+                label: cleanName && cleanName !== code ? `${code} ${cleanName}` : code,
+                device: devType,
+                betweenText: parentCode ? `${parentCode} 연결` : `${sw.label} 연결`,
+                big: isPoe,
+                st: "ok",
+                place: r.name,
+                rawName: r.name,
+                fromDb: true,
+              });
+            });
+            if (restored.length) {
+              setExtraForSchool(sc, restored);
+            }
             return names;
           }
         }
@@ -447,7 +489,7 @@
           }
         }
       } catch (e) {
-        console.warn("학교별 교실 동기화 폴백:", e.message);
+        console.warn("학교별 장비 동기화 폴백:", e.message);
       }
       return Places.all(sc);
     },
@@ -489,13 +531,14 @@
         || floor
         || "2층";
       const sw = FLOOR_SWITCH[resolvedFloor] || FLOOR_SWITCH["2층"];
+      const parentPoeCode = chosenPoe ? (chosenPoe.code || chosenPoe.label) : null;
 
       extra.push({
         id: "ex_" + Date.now().toString(36) + "_" + devNum,
         code,
         num: devNum,
         parentId: chosenPoe ? chosenPoe.id : sw.id,
-        parentLabel: chosenPoe ? (chosenPoe.code || chosenPoe.label) : sw.label,
+        parentLabel: parentPoeCode || sw.label,
         school: targetSchool,
         floor: resolvedFloor,
         switchId: sw.id,
@@ -503,7 +546,7 @@
         y: sw.y,
         label: displayLabel,
         device: devType,
-        betweenText: chosenPoe ? `${chosenPoe.code || chosenPoe.label} 연결` : `${sw.label} 연결`,
+        betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결`,
         big: isPoeSwitch,
         st: "ok",
         place: storeKey,
@@ -512,10 +555,19 @@
 
       try {
         if (SB.enabled()) {
-          await SB.req("POST", "places", { body: { name: storeKey, school: targetSchool } });
+          await SB.req("POST", "devices", {
+            body: {
+              name: storeKey,
+              school: targetSchool,
+              device_type: isPoeSwitch ? "poe" : "ap",
+              code,
+              floor: resolvedFloor,
+              parent_poe: parentPoeCode,
+            },
+          });
         }
       } catch (e) {
-        console.warn("교실 DB 저장 실패(로컬 반영됨):", e.message);
+        console.warn("장비 DB 저장 실패(로컬 반영됨):", e.message);
       }
       return {
         ok: true,
@@ -525,7 +577,7 @@
         label: displayLabel,
         floor: resolvedFloor,
         device: devType,
-        betweenText: chosenPoe ? `${chosenPoe.code || chosenPoe.label} 연결` : `${sw.label} 연결`,
+        betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결`,
       };
     },
     async rename(oldName, newName, school = "") {
@@ -552,7 +604,7 @@
 
       try {
         if (SB.enabled()) {
-          await SB.req("PATCH", "places", {
+          await SB.req("PATCH", "devices", {
             query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(prev)}`,
             body: { name: next },
           });
@@ -562,7 +614,7 @@
           });
         }
       } catch (e) {
-        console.warn("교실 이름 DB 변경 실패(로컬 반영됨):", e.message);
+        console.warn("장비 이름 DB 변경 실패(로컬 반영됨):", e.message);
       }
       return { ok: true, oldName: prev, newName: next, school: targetSchool };
     },
@@ -581,11 +633,11 @@
       if (SB.enabled()) {
         for (const t of targets) {
           try {
-            await SB.req("DELETE", "places", {
+            await SB.req("DELETE", "devices", {
               query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(t)}`,
             });
           } catch (e) {
-            console.warn(`교실 '${t}' DB 삭제 실패(로컬 반영됨):`, e.message);
+            console.warn(`장비 '${t}' DB 삭제 실패(로컬 반영됨):`, e.message);
           }
         }
       }
@@ -759,17 +811,15 @@
       poes.forEach((p, idx) => poeChildren.set(p.id || `poe_${fIdx}_${idx}`, []));
       const unlinkedAps = [];
 
-      aps.forEach((ap, i) => {
-        let matchedPoe = poes.find((p) => p.id === ap.parentId);
+      // 지정된 상위 PoE에만 고정 연결 (새 AP 추가 시 기존 AP가 다른 PoE로 이동하지 않음)
+      aps.forEach((ap) => {
+        let matchedPoe = poes.find((p) => p.id && ap.parentId && p.id === ap.parentId);
         if (!matchedPoe && ap.parentLabel) {
-          const pl = String(ap.parentLabel).toLowerCase();
+          const pl = String(ap.parentLabel).trim().toLowerCase();
           matchedPoe = poes.find((p) =>
             String(p.code || "").toLowerCase() === pl ||
             String(p.label || "").toLowerCase() === pl
           );
-        }
-        if (!matchedPoe && poes.length > 0) {
-          matchedPoe = poes[i % poes.length];
         }
         if (matchedPoe) {
           const key = matchedPoe.id || `poe_${fIdx}_${poes.indexOf(matchedPoe)}`;
