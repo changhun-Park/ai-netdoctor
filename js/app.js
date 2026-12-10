@@ -65,6 +65,10 @@
       : `<a class="btn primary sm" href="#login">로그인</a>`;
     if (u) $("#logoutBtn").onclick = () => { Auth.logout(); renderWho(); toast("로그아웃했습니다"); go("home"); };
     renderEntries();
+    // 관리자 전용 메뉴(관리자 대시보드)는 관리자로 로그인했을 때만 보이게
+    const isAdmin = u?.role === "admin";
+    $$("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", !isAdmin));
+    $(".feats")?.classList.toggle("no-admin", !isAdmin); // 대시보드 카드가 빠진 자리를 장애 이력 카드가 채움
   }
 
   // 홈 화면 입구 카드: 로그인 상태에 따라 버튼 글자와 이동할 화면을 바꿈
@@ -629,6 +633,11 @@
     if (h === "login-teacher") { h = "login"; loginRole = "teacher"; }
     if (h === "login-admin") { h = "login"; loginRole = "admin"; }
     if (!VIEWS.includes(h)) h = "home";
+    if (h === "dashboard" && Auth.user()?.role !== "admin") {
+      toast("관리자 대시보드는 유지보수 관리자만 이용할 수 있습니다");
+      location.replace("#home");
+      return;
+    }
     if (LOGIN_ONLY.includes(h) && !Auth.user()) {
       afterLogin = h;
       toast("로그인한 뒤에 이용할 수 있습니다");
@@ -1861,7 +1870,7 @@
     }
     renderWho();
     toast(`${u.name}님, 환영합니다`);
-    const next = afterLogin || (u.role === "admin" ? "dashboard" : "diagnose");
+    const next = afterLogin || "home"; // 메뉴를 눌러 로그인 화면으로 온 경우만 그 화면으로, 나머지는 홈
     afterLogin = null;
     go(next);
   });

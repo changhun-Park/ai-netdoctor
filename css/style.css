@@ -1877,3 +1877,7 @@ table.t {
 .map-locked p { font-size: 15px; color: rgba(255,255,255,.85); max-width: 30em; }
 .map-locked .map-login { margin-top: 18px; background: #fff; color: #0847c7; }
 .map-locked .map-login:hover { background: #e8f0ff; }
+.map-card .map-locked .lock-badge svg { width: 30px; height: 30px; }
+@media (min-width: 601px) {
+  .feats.no-admin .feat[href="#history"] { grid-column: span 2; }
+}
