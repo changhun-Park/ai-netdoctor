@@ -1881,3 +1881,11 @@ table.t {
 @media (min-width: 601px) {
   .feats.no-admin .feat[href="#history"] { grid-column: span 2; }
 }
+
+/* ---------- 홈 왼쪽: 진단 가능한 장애 유형 버튼 ---------- */
+.hero-faults { margin-top: 32px; }
+.hf-title { font-size: 15px; font-weight: 600; color: rgba(255,255,255,.85); margin-bottom: 12px; }
+.hf-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.hf-chip { min-height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.12); color: #fff; font-size: 14px; font-weight: 500; cursor: pointer; transition: background .15s, color .15s; }
+.hf-chip:hover { background: #fff; color: #0847c7; }
+.hf-chip:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }

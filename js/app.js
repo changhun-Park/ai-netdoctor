@@ -64,32 +64,10 @@
       ? `<span class="name">${esc(u.name)}</span><button class="btn ghost sm" id="logoutBtn">로그아웃</button>`
       : `<a class="btn primary sm" href="#login">로그인</a>`;
     if (u) $("#logoutBtn").onclick = () => { Auth.logout(); renderWho(); toast("로그아웃했습니다"); go("home"); };
-    renderEntries();
     // 관리자 전용 메뉴(관리자 대시보드)는 관리자로 로그인했을 때만 보이게
     const isAdmin = u?.role === "admin";
     $$("[data-admin-only]").forEach((el) => el.classList.toggle("hidden", !isAdmin));
     $(".feats")?.classList.toggle("no-admin", !isAdmin); // 대시보드 카드가 빠진 자리를 장애 이력 카드가 채움
-  }
-
-  // 홈 화면 입구 카드: 로그인 상태에 따라 버튼 글자와 이동할 화면을 바꿈
-  function renderEntries() {
-    const u = Auth.user();
-    const set = (id, href, label) => {
-      const a = $("#" + id);
-      if (!a) return;
-      a.setAttribute("href", href);
-      $("#" + id + "Go").textContent = label;
-    };
-    if (!u) {
-      set("entryTeacher", "#login-teacher", "로그인");
-      set("entryAdmin", "#login-admin", "로그인");
-    } else if (u.role === "admin") {
-      set("entryTeacher", "#diagnose", "바로가기");
-      set("entryAdmin", "#dashboard", "바로가기");
-    } else {
-      set("entryTeacher", "#diagnose", "바로가기");
-      set("entryAdmin", "#login-admin", "관리자 로그인");
-    }
   }
 
   /* ---------- 장애 이력 데이터 (Supabase / FastAPI 연동) ---------- */
@@ -1032,9 +1010,31 @@
     }
   }
 
+  // 홈 왼쪽: 진단할 수 있는 장애 유형 버튼 (누르면 그 장애로 진단 화면을 채워서 열기)
+  const HERO_FAULT_LABELS = {
+    dhcp: "IP 자동 할당 실패", dns: "DNS 오류", ap_down: "무선 AP 꺼짐", weak: "와이파이 끊김·간섭",
+    auth: "와이파이 인증 실패", conflict: "IP 충돌", link: "랜선·포트 끊김", loop: "네트워크 루프",
+    bandwidth: "속도 저하", isp: "외부 회선 장애", hw: "장비 고장", block: "사이트 차단",
+  };
+  function renderHeroFaults() {
+    const box = $("#heroFaults");
+    if (!box || box.dataset.ready) return;
+    box.dataset.ready = "1";
+    box.innerHTML = (window.FAULTS || []).map((f) =>
+      `<button type="button" class="hf-chip" data-fault="${esc(f.id)}">${esc(HERO_FAULT_LABELS[f.id] || f.name.replace(/\s*\(.*\)/, ""))}</button>`
+    ).join("");
+    $$(".hf-chip", box).forEach((btn) => btn.addEventListener("click", () => {
+      const f = (window.FAULTS || []).find((x) => x.id === btn.dataset.fault);
+      if (!f) return;
+      prefill = { message: `${f.name} 증상이 있어요.`, symptoms: [] };
+      go("diagnose"); // 로그인 전이면 로그인 화면을 거쳐 진단 화면으로 이어짐
+    }));
+  }
+
   function renderHome() {
     renderMap();
     $("#mapLoginBtn").onclick = () => { afterLogin = "home"; }; // 로그인 후 홈으로 돌아와 노선도 보기
+    renderHeroFaults();
     const sc = resolveSchoolName();
     Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => {
       if (current === "home") renderMap();
