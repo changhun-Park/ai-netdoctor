@@ -64,6 +64,28 @@
       ? `<span class="name">${esc(u.name)}</span><button class="btn ghost sm" id="logoutBtn">로그아웃</button>`
       : `<a class="btn primary sm" href="#login">로그인</a>`;
     if (u) $("#logoutBtn").onclick = () => { Auth.logout(); renderWho(); toast("로그아웃했습니다"); go("home"); };
+    renderEntries();
+  }
+
+  // 홈 화면 입구 카드: 로그인 상태에 따라 버튼 글자와 이동할 화면을 바꿈
+  function renderEntries() {
+    const u = Auth.user();
+    const set = (id, href, label) => {
+      const a = $("#" + id);
+      if (!a) return;
+      a.setAttribute("href", href);
+      $("#" + id + "Go").textContent = label;
+    };
+    if (!u) {
+      set("entryTeacher", "#login-teacher", "로그인");
+      set("entryAdmin", "#login-admin", "로그인");
+    } else if (u.role === "admin") {
+      set("entryTeacher", "#diagnose", "바로가기");
+      set("entryAdmin", "#dashboard", "바로가기");
+    } else {
+      set("entryTeacher", "#diagnose", "바로가기");
+      set("entryAdmin", "#login-admin", "관리자 로그인");
+    }
   }
 
   /* ---------- 장애 이력 데이터 (Supabase / FastAPI 연동) ---------- */
@@ -299,7 +321,7 @@
     },
   };
 
-  /* ---------- 학교별 장비/교실 목록 (devices 테이블 연동) ---------- */
+  /* ---------- 학교별 교실/장비 목록 (places: id, name, school) ---------- */
   const FLOOR_SWITCH = {
     "1층": { id: "f1", label: "1층 라인", y: 130, baseX: 390 },
     "2층": { id: "f2", label: "2층 라인", y: 265, baseX: 390 },
@@ -427,54 +449,12 @@
       if (!sc) return [];
       try {
         if (SB.enabled()) {
-          const rows = await SB.req("GET", "devices", {
-            query: `?select=id,name,school,device_type,code,floor,parent_poe&school=eq.${encodeURIComponent(sc)}&order=id.asc`,
+          const rows = await SB.req("GET", "places", {
+            query: `?select=id,name,school&school=eq.${encodeURIComponent(sc)}&order=id.asc`,
           });
           if (Array.isArray(rows)) {
             const names = rows.map((r) => r.name).filter(Boolean);
             setPlacesForSchool(sc, names);
-
-            const restored = [];
-            rows.forEach((r, idx) => {
-              const parsed = parseDeviceFromPlaceName(r.name);
-              const devType = r.device_type === "poe" || r.device_type === "ap"
-                ? (r.device_type === "poe" ? "PoE 스위치" : "무선 AP")
-                : (parsed?.device || null);
-              if (!devType) return;
-
-              const code = (r.code || parsed?.code || "").toUpperCase();
-              const cleanName = String(r.name || "")
-                .replace(/^(PoE-\d+|AP-\d+)\s*/i, "")
-                .replace(/^\((.*)\)$/, "$1")
-                .trim() || parsed?.place || code;
-              const floor = r.floor || parsed?.floor || "2층";
-              const sw = FLOOR_SWITCH[floor] || FLOOR_SWITCH["2층"];
-              const isPoe = devType === "PoE 스위치";
-              const parentCode = r.parent_poe || "";
-
-              restored.push({
-                id: r.id ? `db_${r.id}` : `db_idx_${idx}`,
-                code,
-                parentId: isPoe ? sw.id : "",
-                parentLabel: isPoe ? sw.label : parentCode,
-                school: sc,
-                floor,
-                switchId: sw.id,
-                x: sw.baseX,
-                y: sw.y,
-                label: cleanName && cleanName !== code ? `${code} ${cleanName}` : code,
-                device: devType,
-                betweenText: parentCode ? `${parentCode} 연결` : `${sw.label} 연결`,
-                big: isPoe,
-                st: "ok",
-                place: r.name,
-                rawName: r.name,
-                fromDb: true,
-              });
-            });
-            if (restored.length) {
-              setExtraForSchool(sc, restored);
-            }
             return names;
           }
         }
@@ -489,7 +469,7 @@
           }
         }
       } catch (e) {
-        console.warn("학교별 장비 동기화 폴백:", e.message);
+        console.warn("학교별 교실 동기화 폴백:", e.message);
       }
       return Places.all(sc);
     },
@@ -531,14 +511,13 @@
         || floor
         || "2층";
       const sw = FLOOR_SWITCH[resolvedFloor] || FLOOR_SWITCH["2층"];
-      const parentPoeCode = chosenPoe ? (chosenPoe.code || chosenPoe.label) : null;
 
       extra.push({
         id: "ex_" + Date.now().toString(36) + "_" + devNum,
         code,
         num: devNum,
         parentId: chosenPoe ? chosenPoe.id : sw.id,
-        parentLabel: parentPoeCode || sw.label,
+        parentLabel: chosenPoe ? (chosenPoe.code || chosenPoe.label) : sw.label,
         school: targetSchool,
         floor: resolvedFloor,
         switchId: sw.id,
@@ -546,7 +525,7 @@
         y: sw.y,
         label: displayLabel,
         device: devType,
-        betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결`,
+        betweenText: chosenPoe ? `${chosenPoe.code || chosenPoe.label} 연결` : `${sw.label} 연결`,
         big: isPoeSwitch,
         st: "ok",
         place: storeKey,
@@ -555,19 +534,10 @@
 
       try {
         if (SB.enabled()) {
-          await SB.req("POST", "devices", {
-            body: {
-              name: storeKey,
-              school: targetSchool,
-              device_type: isPoeSwitch ? "poe" : "ap",
-              code,
-              floor: resolvedFloor,
-              parent_poe: parentPoeCode,
-            },
-          });
+          await SB.req("POST", "places", { body: { name: storeKey, school: targetSchool } });
         }
       } catch (e) {
-        console.warn("장비 DB 저장 실패(로컬 반영됨):", e.message);
+        console.warn("교실 DB 저장 실패(로컬 반영됨):", e.message);
       }
       return {
         ok: true,
@@ -577,7 +547,7 @@
         label: displayLabel,
         floor: resolvedFloor,
         device: devType,
-        betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결`,
+        betweenText: chosenPoe ? `${chosenPoe.code || chosenPoe.label} 연결` : `${sw.label} 연결`,
       };
     },
     async rename(oldName, newName, school = "") {
@@ -604,7 +574,7 @@
 
       try {
         if (SB.enabled()) {
-          await SB.req("PATCH", "devices", {
+          await SB.req("PATCH", "places", {
             query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(prev)}`,
             body: { name: next },
           });
@@ -614,7 +584,7 @@
           });
         }
       } catch (e) {
-        console.warn("장비 이름 DB 변경 실패(로컬 반영됨):", e.message);
+        console.warn("교실 이름 DB 변경 실패(로컬 반영됨):", e.message);
       }
       return { ok: true, oldName: prev, newName: next, school: targetSchool };
     },
@@ -633,11 +603,11 @@
       if (SB.enabled()) {
         for (const t of targets) {
           try {
-            await SB.req("DELETE", "devices", {
+            await SB.req("DELETE", "places", {
               query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(t)}`,
             });
           } catch (e) {
-            console.warn(`장비 '${t}' DB 삭제 실패(로컬 반영됨):`, e.message);
+            console.warn(`교실 '${t}' DB 삭제 실패(로컬 반영됨):`, e.message);
           }
         }
       }
@@ -650,12 +620,21 @@
   let current = "";
   let liveTimer = null;
   function go(name) { if (location.hash !== "#" + name) location.hash = name; else route(); }
+  // 로그인해야 들어갈 수 있는 화면 (관리자 대시보드는 renderDashboard에서 관리자만 허용)
+  const LOGIN_ONLY = ["diagnose", "logs", "guides", "history"];
+  let afterLogin = null; // 로그인 후 돌아갈 화면
   function route() {
     let h = location.hash.slice(1) || "home";
     let loginRole = null;
     if (h === "login-teacher") { h = "login"; loginRole = "teacher"; }
     if (h === "login-admin") { h = "login"; loginRole = "admin"; }
     if (!VIEWS.includes(h)) h = "home";
+    if (LOGIN_ONLY.includes(h) && !Auth.user()) {
+      afterLogin = h;
+      toast("로그인한 뒤에 이용할 수 있습니다");
+      location.replace("#login-teacher"); // 주소가 바뀌면 route()가 다시 실행되어 로그인 화면이 열림
+      return;
+    }
     clearInterval(liveTimer);
     $$("[data-view]").forEach((s) => s.classList.toggle("hidden", s.dataset.view !== h));
     $$("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === h));
@@ -811,14 +790,17 @@
       poes.forEach((p, idx) => poeChildren.set(p.id || `poe_${fIdx}_${idx}`, []));
       const unlinkedAps = [];
 
-      aps.forEach((ap) => {
-        let matchedPoe = poes.find((p) => p.id && ap.parentId && p.id === ap.parentId);
+      aps.forEach((ap, i) => {
+        let matchedPoe = poes.find((p) => p.id === ap.parentId);
         if (!matchedPoe && ap.parentLabel) {
-          const pl = String(ap.parentLabel).trim().toLowerCase();
+          const pl = String(ap.parentLabel).toLowerCase();
           matchedPoe = poes.find((p) =>
             String(p.code || "").toLowerCase() === pl ||
             String(p.label || "").toLowerCase() === pl
           );
+        }
+        if (!matchedPoe && poes.length > 0) {
+          matchedPoe = poes[i % poes.length];
         }
         if (matchedPoe) {
           const key = matchedPoe.id || `poe_${fIdx}_${poes.indexOf(matchedPoe)}`;
@@ -885,6 +867,15 @@
   }
 
   function renderMap() {
+    // 로그인 전에는 학교 내부 정보(장비 구성, 장애 위치)를 그리지 않고 안내 카드만 보여 줌
+    const locked = !Auth.user();
+    $("#mapLive").classList.toggle("hidden", locked);
+    $("#mapLocked").classList.toggle("hidden", !locked);
+    if (locked) {
+      $("#netmap").innerHTML = "";
+      $("#mapAlert").innerHTML = "";
+      return;
+    }
     const allSchools = Schools.all();
     const savedSchool = store.get("active_school", "");
     const activeSchool = (savedSchool && allSchools.includes(savedSchool) ? savedSchool : "") || allSchools[0] || "";
@@ -1034,6 +1025,7 @@
 
   function renderHome() {
     renderMap();
+    $("#mapLoginBtn").onclick = () => { afterLogin = "home"; }; // 로그인 후 홈으로 돌아와 노선도 보기
     const sc = resolveSchoolName();
     Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => {
       if (current === "home") renderMap();
@@ -1376,54 +1368,19 @@
   }
 
   /* =========================================================
-     장애 이력 (장비 번호 표시 + 페이지네이션)
+     장애 이력
      ========================================================= */
   let hInit = false;
-  let hPage = 1;
-  const H_PAGE_SIZE = 10;
-
-  function resolveHistoryDeviceCode(rec) {
-    const rawPlace = String(rec.place || "").trim();
-    const codeMatch = rawPlace.match(/^(PoE-\d+|AP-\d+)\b/i);
-    if (codeMatch) return codeMatch[1].toUpperCase();
-
-    const cleanPlace = rawPlace.replace(/^\((.*)\)$/, "$1").trim().toLowerCase();
-    if (!cleanPlace || !rec.school) return "";
-
-    const extraList = Places.devices(rec.school) || [];
-    const hit = extraList.find((d) => {
-      const p = String(d.place || "").replace(/^\((.*)\)$/, "$1").trim().toLowerCase();
-      const raw = String(d.rawName || "").trim().toLowerCase();
-      const lbl = String(d.label || "").trim().toLowerCase();
-      return p === cleanPlace || raw === cleanPlace || lbl === cleanPlace;
-    });
-    return hit?.code ? String(hit.code).toUpperCase() : "";
-  }
-
-  function formatHistoryPlace(rec) {
-    const placeText = formatPlaceChipLabel(rec.place) || rec.place || "-";
-    const code = resolveHistoryDeviceCode(rec);
-    if (!code || placeText.toUpperCase().includes(code)) return placeText;
-    return `${code} · ${placeText}`;
-  }
-
   function renderHistory() {
     if (!hInit) {
       hInit = true;
       $("#hStatus").insertAdjacentHTML("beforeend", Object.keys(STATUS).map((s) => `<option>${s}</option>`).join(""));
       $("#hType").insertAdjacentHTML("beforeend", (window.FAULTS || []).map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join(""));
-      ["input", "change"].forEach((ev) => ["#hQ", "#hStatus", "#hType"].forEach((s) => $(s).addEventListener(ev, () => {
-        hPage = 1;
-        drawHistory();
-      })));
+      ["input", "change"].forEach((ev) => ["#hQ", "#hStatus", "#hType"].forEach((s) => $(s).addEventListener(ev, drawHistory)));
       $("#hCopy").onclick = async () => {
         const rows = filteredHistory();
-        const csv = ["접수일시,학교,장비번호,장소,장애유형,상태,해결시간(분),내용"].concat(
-          rows.map((r) => {
-            const code = resolveHistoryDeviceCode(r);
-            return [fmt(r.date), r.school, code, r.place, r.faultName, r.status, r.minutes ?? "", r.message || ""]
-              .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",");
-          })
+        const csv = ["접수일시,학교,장소,장애유형,상태,해결시간(분),내용"].concat(
+          rows.map((r) => [fmt(r.date), r.school, r.place, r.faultName, r.status, r.minutes ?? "", r.message || ""].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","))
         ).join("\n");
         try {
           await navigator.clipboard.writeText(csv);
@@ -1433,11 +1390,7 @@
         }
       };
     }
-    const schools = [...new Set(Records.all().map((r) => r.school).filter(Boolean))];
-    Promise.all([
-      Records.sync(),
-      ...schools.map((sc) => Places.sync(sc).catch(() => [])),
-    ]).then(() => drawHistory());
+    Records.sync().then(() => drawHistory());
     drawHistory();
   }
 
@@ -1449,75 +1402,41 @@
       if (st && r.status !== st) return false;
       if (tp && r.faultId !== tp) return false;
       if (!q) return true;
-      const code = resolveHistoryDeviceCode(r);
-      return [r.school, r.place, code, r.faultName, r.message, r.id, r.by].some((v) => String(v || "").toLowerCase().includes(q));
+      return [r.school, r.place, r.faultName, r.message, r.id, r.by].some((v) => String(v || "").toLowerCase().includes(q));
     });
-  }
-
-  function ensureHistoryPager(tableEl) {
-    let pager = $("#hPager");
-    if (!pager && tableEl?.parentElement) {
-      pager = document.createElement("div");
-      pager.id = "hPager";
-      pager.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)";
-      tableEl.parentElement.appendChild(pager);
-    }
-    return pager;
   }
 
   function drawHistory() {
     const rows = filteredHistory();
-    const totalPages = Math.max(1, Math.ceil(rows.length / H_PAGE_SIZE));
-    if (hPage > totalPages) hPage = totalPages;
-
-    const startIdx = (hPage - 1) * H_PAGE_SIZE;
-    const pageRows = rows.slice(startIdx, startIdx + H_PAGE_SIZE);
-
-    if ($("#hCount")) {
-      const rangeText = rows.length ? ` (${startIdx + 1}~${Math.min(rows.length, startIdx + pageRows.length)}건 · ${hPage}/${totalPages}페이지)` : "";
-      $("#hCount").textContent = `총 ${rows.length}건${rangeText}`;
-    }
-
+    if ($("#hCount")) $("#hCount").textContent = `총 ${rows.length}건`;
     const body = $("#hBody");
     const empty = $("#hEmpty");
     if (!body) return;
-
-    const pager = ensureHistoryPager(body.closest("table"));
-
     if (!rows.length) {
       body.innerHTML = "";
       empty?.classList.remove("hidden");
-      if (pager) pager.innerHTML = "";
       return;
     }
     empty?.classList.add("hidden");
-
-    body.innerHTML = pageRows.map((r) => {
-      const code = resolveHistoryDeviceCode(r);
-      const placeLabel = formatHistoryPlace(r);
-      return `
+    body.innerHTML = rows.map((r) => `
       <tr data-id="${esc(r.id)}">
         <td class="nowrap" data-l="접수 일시">${esc(fmt(r.date))}</td>
         <td data-l="학교">${esc(r.school)}</td>
-        <td data-l="장소">${esc(placeLabel)}${code ? ` <span class="pill gray" style="margin-left:4px">${esc(code)}</span>` : ""}</td>
+        <td data-l="장소">${esc(r.place)}</td>
         <td data-l="장애 유형">${esc(r.faultName)}</td>
         <td data-l="처리 상태">${statusPill(r.status)}</td>
         <td class="num" data-l="해결 시간">${r.minutes != null ? `${r.minutes}분` : "-"}</td>
-      </tr>`;
-    }).join("");
-
+      </tr>`).join("");
     $$("tr[data-id]", body).forEach((tr) => {
       tr.addEventListener("click", () => {
         const r = Records.all().find((x) => x.id === tr.dataset.id);
         if (!r) return;
-        const code = resolveHistoryDeviceCode(r);
         openModal(`
           ${statusPill(r.status)}
           <h2>${esc(r.faultName)}</h2>
-          <p class="muted small">접수 번호 ${esc(r.id)} · ${esc(fmt(r.date))} · ${esc(r.school)} ${esc(formatHistoryPlace(r))} · 접수자 ${esc(r.by || "교사")}</p>
+          <p class="muted small">접수 번호 ${esc(r.id)} · ${esc(fmt(r.date))} · ${esc(r.school)} ${esc(r.place)} · 접수자 ${esc(r.by || "교사")}</p>
           <div class="cause" style="margin-top:14px">${esc(r.message || "내용 없음")}</div>
           <div class="facts">
-            ${code ? `<span class="pill info">장비 번호 ${esc(code)}</span>` : ""}
             <span class="pill gray">AI 확신도 ${r.confidence ?? 0}%</span>
             <span class="pill gray">해결 시간 ${r.minutes != null ? r.minutes + "분" : "진행 중"}</span>
             ${r.ticket ? `<span class="pill bad">접수 ${esc(r.ticket)}</span>` : ""}
@@ -1543,30 +1462,6 @@
         $("#mClose").onclick = closeModal;
       });
     });
-
-    if (pager) {
-      const pageNums = Array.from({ length: totalPages }, (_, idx) => idx + 1);
-      pager.innerHTML = `
-        <span class="small muted">페이지당 ${H_PAGE_SIZE}건 · ${hPage} / ${totalPages} 페이지</span>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          <button type="button" class="btn ghost sm" id="hPrevPage" ${hPage <= 1 ? "disabled" : ""}>이전</button>
-          ${pageNums.map((p) => `<button type="button" class="btn ${p === hPage ? "primary" : "ghost"} sm" data-hpage="${p}">${p}</button>`).join("")}
-          <button type="button" class="btn ghost sm" id="hNextPage" ${hPage >= totalPages ? "disabled" : ""}>다음</button>
-        </div>`;
-
-      $("#hPrevPage", pager)?.addEventListener("click", () => {
-        if (hPage > 1) { hPage -= 1; drawHistory(); }
-      });
-      $("#hNextPage", pager)?.addEventListener("click", () => {
-        if (hPage < totalPages) { hPage += 1; drawHistory(); }
-      });
-      $$("[data-hpage]", pager).forEach((btn) => {
-        btn.addEventListener("click", () => {
-          hPage = Number(btn.dataset.hpage) || 1;
-          drawHistory();
-        });
-      });
-    }
   }
 
   /* =========================================================
@@ -1743,7 +1638,7 @@
           <ul>
             ${all.slice(0, 8).map((r) => `
               <li>
-                <div><strong>${esc(r.school)} · ${esc(formatHistoryPlace(r))}</strong><small>${esc(r.faultName)} · ${esc(fmt(r.date))}</small></div>
+                <div><strong>${esc(r.school)} · ${esc(formatPlaceChipLabel(r.place))}</strong><small>${esc(r.faultName)} · ${esc(fmt(r.date))}</small></div>
                 <div>${statusPill(r.status)}</div>
               </li>`).join("") || `<li><span class="muted">접수 내역이 없습니다.</span></li>`}
           </ul>
@@ -1966,7 +1861,9 @@
     }
     renderWho();
     toast(`${u.name}님, 환영합니다`);
-    go(u.role === "admin" ? "dashboard" : "diagnose");
+    const next = afterLogin || (u.role === "admin" ? "dashboard" : "diagnose");
+    afterLogin = null;
+    go(next);
   });
 
   /* ---------- 시작 ---------- */

@@ -1869,3 +1869,11 @@ table.t {
 .guide>.pill {
   align-self: flex-start;
 }
+/* ---------- 홈: 로그인 전 노선도 잠금 안내 ---------- */
+.map-locked { position: relative; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 8px 12px 18px; }
+.map-locked .map-ghost { width: 100%; height: auto; display: block; opacity: .9; }
+.map-locked .lock-badge { width: 64px; height: 64px; border-radius: 50%; background: #fff; display: grid; place-items: center; margin-top: -40px; position: relative; box-shadow: 0 10px 30px -10px rgba(0,0,0,.45); }
+.map-locked h3 { font-size: 20px; margin: 18px 0 6px; color: #fff; }
+.map-locked p { font-size: 15px; color: rgba(255,255,255,.85); max-width: 30em; }
+.map-locked .map-login { margin-top: 18px; background: #fff; color: #0847c7; }
+.map-locked .map-login:hover { background: #e8f0ff; }

@@ -42,23 +42,43 @@
         <h1>학교 네트워크 장애, 기다리지 말고 지금 해결하세요</h1>
         <p class="lede">오류 메시지나 증상만 적으면 AI가 원인을 찾아 단계별 해결 방법을 알려 드립니다. 원격으로 고칠 수 있는 문제는 바로 자동 복구하고, 현장 점검이 꼭 필요할 때만 기술자를 연결합니다.</p>
         <div class="entries">
-          <a class="entry" href="#login-teacher">
+          <a class="entry" id="entryTeacher" href="#login-teacher">
             <div><h3>교직원 장애 접수</h3><p>교사, 전산 담당자용 · 장애 진단과 해결 가이드</p></div>
-            <span class="go">로그인</span>
+            <span class="go" id="entryTeacherGo">로그인</span>
           </a>
-          <a class="entry" href="#login-admin">
+          <a class="entry" id="entryAdmin" href="#login-admin">
             <div><h3>유지보수 관리자 통합 관제</h3><p>학교별 실시간 상태, 장애 통계, 출동 관리</p></div>
-            <span class="go">로그인</span>
+            <span class="go" id="entryAdminGo">로그인</span>
           </a>
         </div>
       </div>
       <div class="map-card">
-        <div class="cap">
-          <strong id="mapSchool">한빛초등학교 학교망 실시간 상태</strong>
-          <div class="legend"><span><i class="dot ok"></i>정상</span><span><i class="dot warn"></i>주의</span><span><i class="dot bad"></i>장애</span></div>
+        <!-- 로그인한 사용자에게만 보이는 실제 학교망 노선도 -->
+        <div id="mapLive" class="hidden">
+          <div class="cap">
+            <strong id="mapSchool">학교망 실시간 상태</strong>
+            <div class="legend"><span><i class="dot ok"></i>정상</span><span><i class="dot warn"></i>주의</span><span><i class="dot bad"></i>장애</span></div>
+          </div>
+          <svg id="netmap" viewBox="0 0 640 350" role="img" aria-label="학교 네트워크 노선도: 인터넷, 방화벽, 코어 스위치에서 층별 스위치와 교실 무선 AP로 이어짐"></svg>
+          <div class="alert-strip" id="mapAlert"></div>
         </div>
-        <svg id="netmap" viewBox="0 0 640 350" role="img" aria-label="학교 네트워크 노선도: 인터넷, 방화벽, 코어 스위치에서 층별 스위치와 교실 무선 AP로 이어짐"></svg>
-        <div class="alert-strip" id="mapAlert"></div>
+        <!-- 로그인 전: 실제 정보 없이 안내만 표시 -->
+        <div id="mapLocked" class="map-locked">
+          <svg viewBox="0 0 640 260" aria-hidden="true" class="map-ghost">
+            <path d="M40 60 H300 L340 100 H600 M300 60 V170 H560 M300 60 L250 110 V230 H520" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+            <g fill="#0847c7" stroke="rgba(255,255,255,.35)" stroke-width="4">
+              <circle cx="40" cy="60" r="8"/><circle cx="160" cy="60" r="8"/><circle cx="300" cy="60" r="10"/>
+              <circle cx="420" cy="100" r="8"/><circle cx="510" cy="100" r="8"/><circle cx="380" cy="170" r="8"/>
+              <circle cx="470" cy="170" r="8"/><circle cx="350" cy="230" r="8"/><circle cx="440" cy="230" r="8"/>
+            </g>
+          </svg>
+          <div class="lock-badge" aria-hidden="true">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#0a5cff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+          </div>
+          <h3>학교망 실시간 상태는 로그인 후 볼 수 있어요</h3>
+          <p>장비 구성과 장애 위치는 학교 내부 정보라 교직원과 유지보수 관리자에게만 보여 드립니다.</p>
+          <a class="btn map-login" id="mapLoginBtn" href="#login-teacher">로그인하고 상태 보기</a>
+        </div>
       </div>
     </div>
   </div>
@@ -72,8 +92,8 @@
       <div class="steps4">
         <div class="s"><h3>증상 입력</h3><p>오류 메시지, 증상, 로그 파일을 올립니다.</p><div class="tech"><span class="pill info">React 화면</span></div></div>
         <div class="s"><h3>서버 처리</h3><p>요청을 받아 데이터를 정리하고 검증합니다.</p><div class="tech"><span class="pill info">FastAPI</span></div></div>
-        <div class="s"><h3>AI 분석</h3><p>장애 유형을 분류하고 근본 원인과 해결책을 만듭니다.</p><div class="tech"><span class="pill info">Gemini API</span></div></div>
-        <div class="s"><h3>해결과 기록</h3><p>자동 복구 또는 단계별 가이드를 제공하고 이력을 남깁니다.</p><div class="tech"><span class="pill info">PostgreSQL</span></div></div>
+        <div class="s"><h3>AI 분석</h3><p>장애 유형을 분류하고 근본 원인과 해결책을 만듭니다.</p><div class="tech"><span class="pill info">OpenAI API</span></div></div>
+        <div class="s"><h3>해결과 기록</h3><p>자동 복구 또는 단계별 가이드를 제공하고 이력을 남깁니다.</p><div class="tech"><span class="pill info">MySQL</span></div></div>
       </div>
     </div>
   </div>
@@ -281,7 +301,7 @@
     </div>
     <div>
       <p>개발 박창훈, 송은호</p>
-      <p>React 화면 설계를 바탕으로 한 HTML 데모, FastAPI 및 Gemini API 연동 지원</p>
+      <p>React 화면 설계를 바탕으로 한 HTML 데모, FastAPI 및 OpenAI API 연동 지원</p>
     </div>
   </div>
 </footer>
