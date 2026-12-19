@@ -250,9 +250,18 @@
       }
       return Array.isArray(window.SCHOOLS) ? window.SCHOOLS : [];
     },
-    async sync() {
+async sync() {
       try {
-        if (apiBase()) {
+        if (SB.enabled()) {
+          const rows = await SB.req("GET", "schools", { query: "?select=*&order=id.asc" });
+          if (Array.isArray(rows) && rows.length) {
+            const names = rows.map((r) => r.name).filter(Boolean);
+            window.SCHOOLS = names;
+            store.set("schools", names);
+            return names;
+          }
+        }
+        if (apiBase() && window.CONFIG?.ENABLE_BOOTSTRAP_API) {
           const res = await fetch(`${apiBase()}/api/bootstrap`);
           if (res.ok) {
             const data = await res.json();
@@ -261,15 +270,6 @@
               store.set("schools", data.schools);
               return data.schools;
             }
-          }
-        }
-        if (SB.enabled()) {
-          const rows = await SB.req("GET", "schools", { query: "?select=*&order=id.asc" });
-          if (Array.isArray(rows)) {
-            const names = rows.map((r) => r.name).filter(Boolean);
-            window.SCHOOLS = names;
-            store.set("schools", names);
-            return names;
           }
         }
       } catch (e) {
