@@ -85,7 +85,7 @@
       }
     }
     const admin = isAdmin(u);
-    $$("[data-admin-only], [data-nav='dashboard'], [data-page='dashboard'], [data-page='admin'], #navDashboard, #navAdmin, a[href='#dashboard'], a[href='#admin']").forEach((el) => {
+    $$("[data-admin-only], [data-nav='dashboard']").forEach((el) => {
       el.classList.toggle("hidden", !admin);
       el.style.display = admin ? "" : "none";
     });
@@ -305,21 +305,6 @@
       }
       return Schools.all();
     },
-    async add(name) {
-      const clean = String(name || "").trim();
-      if (!clean) return { ok: false, reason: "empty" };
-      const list = [...Schools.all()];
-      if (list.includes(clean)) return { ok: false, reason: "duplicate" };
-      list.push(clean);
-      window.SCHOOLS = list;
-      store.set("schools", list);
-      try {
-        if (SB.enabled()) await SB.req("POST", "schools", { body: { name: clean } });
-      } catch (e) {
-        console.warn("학교 DB 저장 실패(로컬 반영됨):", e.message);
-      }
-      return { ok: true, name: clean };
-    },
   };
 
   /* ---------- 학교별 장비/교실 목록 (devices 우선, places 폴백) ---------- */
@@ -337,27 +322,6 @@
     if (saved) return saved;
     const list = Schools.all();
     return list[0] || "";
-  }
-
-  function nextDeviceNumber(prefix, extraList) {
-    const re = new RegExp(`^${prefix}-(\\d+)`, "i");
-    let maxN = 0;
-    for (const d of extraList || []) {
-      const m = String(d.code || d.label || "").match(re);
-      if (m) maxN = Math.max(maxN, +m[1]);
-    }
-    return maxN + 1;
-  }
-
-  function resolveDeviceNumber(customNum, prefix, extraList) {
-    const raw = String(customNum ?? "").trim();
-    if (!raw) return { ok: true, num: nextDeviceNumber(prefix, extraList) };
-    const n = Number(raw);
-    if (!Number.isInteger(n) || n < 1 || n > 9999) return { ok: false, reason: "bad_num" };
-    const targetCode = `${prefix}-${n}`.toLowerCase();
-    const dup = (extraList || []).some((d) => String(d.code || "").toLowerCase() === targetCode);
-    if (dup) return { ok: false, reason: "dup_num", code: `${prefix}-${n}` };
-    return { ok: true, num: n };
   }
 
   function parseDeviceFromPlaceName(name) {
@@ -380,22 +344,6 @@
       big: isPoe,
       fromDb: true,
     };
-  }
-
-  function parsePoeFromPlaceName(name) {
-    const parsed = parseDeviceFromPlaceName(name);
-    return parsed && parsed.device === "PoE 스위치" ? parsed : null;
-  }
-
-  function getPoeSwitches(extraList, schoolPlaces = []) {
-    const fromExtra = (extraList || []).filter((d) => d.device === "PoE 스위치");
-    const existingLabels = new Set(fromExtra.map((d) => String(d.label || d.code || "").toLowerCase()));
-    const fromPlaces = [];
-    for (const p of schoolPlaces || []) {
-      const parsed = parsePoeFromPlaceName(p);
-      if (parsed && !existingLabels.has(parsed.label.toLowerCase())) fromPlaces.push(parsed);
-    }
-    return [...fromExtra, ...fromPlaces];
   }
 
   function getPlacesMap() { return store.get("places_by_school", {}) || {}; }
@@ -457,124 +405,21 @@
                 code,
                 parentId: isPoe ? sw.id : "",
                 parentLabel: isPoe ? sw.label : parentCode,
-                school: sc,
-                floor,
-                switchId: sw.id,
-                x: sw.baseX,
-                y: sw.y,
+                school: sc, floor, switchId: sw.id, x: sw.baseX, y: sw.y,
                 label: cleanName && cleanName !== code ? `${code} ${cleanName}` : code,
                 device: devType,
                 betweenText: parentCode ? `${parentCode} 연결` : `${sw.label} 연결`,
-                big: isPoe,
-                st: "ok",
-                place: r.name,
-                rawName: r.name,
-                fromDb: true,
+                big: isPoe, st: "ok", place: r.name, rawName: r.name, fromDb: true,
               });
             });
             if (restored.length) setExtraForSchool(sc, restored);
             return names;
           }
         }
-        if (apiBase()) {
-          const res = await fetch(`${apiBase()}/api/bootstrap?school=${encodeURIComponent(sc)}`);
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data?.places) && data.places.length) {
-              setPlacesForSchool(sc, data.places);
-              return data.places;
-            }
-          }
-        }
       } catch (e) {
         console.warn("학교별 장비 동기화 폴백:", e.message);
       }
       return Places.all(sc);
-    },
-    async add(name, floor = "2층", device = "무선 AP", switchTarget = "auto", school = "", parentPoeId = "", customNum = "") {
-      const targetSchool = resolveSchoolName(school);
-      if (!targetSchool) return { ok: false, reason: "no_school" };
-      const devType = device || "무선 AP";
-      const isPoeSwitch = devType === "PoE 스위치";
-      const extra = [...Places.devices(targetSchool)];
-      const list = [...Places.all(targetSchool)];
-      const prefix = isPoeSwitch ? "PoE" : "AP";
-      const numCheck = resolveDeviceNumber(customNum, prefix, [...extra, ...getPoeSwitches(extra, list)]);
-      if (!numCheck.ok) return { ok: false, reason: numCheck.reason, code: numCheck.code };
-      const devNum = numCheck.num;
-      const code = `${prefix}-${devNum}`;
-      const rawName = String(name || "").trim().replace(/^\((.*)\)$/, "$1").trim();
-      const displayLabel = rawName ? `${code} ${rawName}` : `${code} ${devType}`;
-      const storeKey = rawName || code;
-      if (list.includes(storeKey) || list.includes(displayLabel)) return { ok: false, reason: "duplicate" };
-
-      list.push(storeKey);
-      setPlacesForSchool(targetSchool, list);
-      const poeList = getPoeSwitches(extra, list);
-      const chosenPoe = !isPoeSwitch ? (poeList.find((p) => p.id === parentPoeId) || poeList[poeList.length - 1] || null) : null;
-      const resolvedFloor = (isPoeSwitch && switchTarget && SWITCH_TO_FLOOR[switchTarget]) || chosenPoe?.floor || floor || "2층";
-      const sw = FLOOR_SWITCH[resolvedFloor] || FLOOR_SWITCH["2층"];
-      const parentPoeCode = chosenPoe ? (chosenPoe.code || chosenPoe.label) : null;
-
-      extra.push({
-        id: "ex_" + Date.now().toString(36) + "_" + devNum,
-        code, num: devNum,
-        parentId: chosenPoe ? chosenPoe.id : sw.id,
-        parentLabel: parentPoeCode || sw.label,
-        school: targetSchool, floor: resolvedFloor, switchId: sw.id,
-        x: sw.baseX, y: sw.y, label: displayLabel, device: devType,
-        betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결`,
-        big: isPoeSwitch, st: "ok", place: storeKey,
-      });
-      setExtraForSchool(targetSchool, extra);
-
-      try {
-        if (SB.enabled()) {
-          await SB.req("POST", "devices", {
-            body: { name: storeKey, school: targetSchool, device_type: isPoeSwitch ? "poe" : "ap", code, floor: resolvedFloor, parent_poe: parentPoeCode },
-          });
-        }
-      } catch (_) {
-        try { if (SB.enabled()) await SB.req("POST", "places", { body: { name: storeKey, school: targetSchool } }); } catch (e) { console.warn("장비 DB 저장 실패:", e.message); }
-      }
-      return { ok: true, name: storeKey, school: targetSchool, code, label: displayLabel, floor: resolvedFloor, device: devType, betweenText: parentPoeCode ? `${parentPoeCode} 연결` : `${sw.label} 연결` };
-    },
-    async rename(oldName, newName, school = "") {
-      const targetSchool = resolveSchoolName(school);
-      const prev = String(oldName || "").trim();
-      const next = String(newName || "").trim().replace(/^\((.*)\)$/, "$1").trim();
-      if (!prev || !next) return { ok: false, reason: "empty" };
-      if (prev === next) return { ok: false, reason: "same" };
-      setPlacesForSchool(targetSchool, Places.all(targetSchool).map((p) => (p === prev ? next : p)));
-      setExtraForSchool(targetSchool, Places.devices(targetSchool).map((s) => (s.place === prev ? { ...s, place: next, label: s.code ? `${s.code} ${next}` : next } : s)));
-      store.set("records", store.get("records", []).map((r) => (r.school === targetSchool && r.place === prev ? { ...r, place: next } : r)));
-      try {
-        if (SB.enabled()) {
-          await SB.req("PATCH", "devices", { query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(prev)}`, body: { name: next } });
-          await SB.req("PATCH", "incident_records", { query: `?school=eq.${encodeURIComponent(targetSchool)}&place=eq.${encodeURIComponent(prev)}`, body: { place: next } });
-        }
-      } catch (_) {
-        try { if (SB.enabled()) await SB.req("PATCH", "places", { query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(prev)}`, body: { name: next } }); } catch (e) { console.warn("장비 이름 변경 실패:", e.message); }
-      }
-      return { ok: true, oldName: prev, newName: next, school: targetSchool };
-    },
-    async removeMany(names, school = "") {
-      const targetSchool = resolveSchoolName(school);
-      const targets = [...new Set((names || []).map((n) => String(n || "").trim()).filter(Boolean))];
-      if (!targets.length) return { ok: false, reason: "empty" };
-      const targetSet = new Set(targets);
-      setPlacesForSchool(targetSchool, Places.all(targetSchool).filter((p) => !targetSet.has(p)));
-      setExtraForSchool(targetSchool, Places.devices(targetSchool).filter((s) => !targetSet.has(s.place) && !targetSet.has(s.label)));
-      if (SB.enabled()) {
-        for (const t of targets) {
-          try {
-            await SB.req("DELETE", "devices", { query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(t)}` });
-          } catch (_) {
-            try { await SB.req("DELETE", "places", { query: `?school=eq.${encodeURIComponent(targetSchool)}&name=eq.${encodeURIComponent(t)}` }); } catch (e) { console.warn("장비 삭제 실패:", e.message); }
-          }
-        }
-      }
-      return { ok: true, removed: targets, school: targetSchool };
     },
   };
 
@@ -613,7 +458,15 @@
     $("#menuBtn")?.setAttribute("aria-expanded", "false");
     if (current !== h) window.scrollTo(0, 0);
     current = h;
-    ({ home: renderHome, diagnose: renderDiagnose, logs: () => { }, guides: renderGuides, history: renderHistory, dashboard: renderDashboard, login: () => renderLogin(loginRole) }[h])();
+    ({
+      home: renderHome,
+      diagnose: renderDiagnose,
+      logs: renderLogs,
+      guides: renderGuides,
+      history: renderHistory,
+      dashboard: renderDashboard,
+      login: () => renderLogin(loginRole),
+    }[h])();
   }
   window.addEventListener("hashchange", route);
   $("#menuBtn")?.addEventListener("click", () => {
@@ -681,68 +534,40 @@
       keys.forEach((k) => known.add(k));
       rawDevices.push({ id: parsed.id, code: parsed.code, parentId: "", parentLabel: "", floor: parsed.floor, rawName: parsed.rawName, place: parsed.place, label: parsed.place && parsed.place !== parsed.code ? `${parsed.code} ${parsed.place}` : parsed.code, device: parsed.device, big: parsed.device === "PoE 스위치" });
     }
-
     const buckets = [[], [], []];
     rawDevices.forEach((item, idx) => buckets[inferFloorIndex(item, idx)].push(item));
     const activeFloors = buckets.map((list) => list.length > 0);
     const positioned = [];
     const branchEdges = [];
-
     buckets.forEach((list, fIdx) => {
       if (!list.length) return;
       const mainY = FLOOR_Y[fIdx];
       const poes = list.filter((d) => d.big);
       const aps = list.filter((d) => !d.big);
-      const poeChildren = new Map();
-      poes.forEach((p, idx) => poeChildren.set(p.id || `poe_${fIdx}_${idx}`, []));
-      const unlinkedAps = [];
-      aps.forEach((ap, i) => {
-        let matchedPoe = poes.find((p) => p.id === ap.parentId);
-        if (!matchedPoe && ap.parentLabel) {
-          const pl = String(ap.parentLabel).toLowerCase();
-          matchedPoe = poes.find((p) => String(p.code || "").toLowerCase() === pl || String(p.label || "").toLowerCase() === pl);
-        }
-        if (!matchedPoe && poes.length > 0) matchedPoe = poes[i % poes.length];
-        if (matchedPoe) poeChildren.get(matchedPoe.id || `poe_${fIdx}_${poes.indexOf(matchedPoe)}`).push(ap);
-        else unlinkedAps.push(ap);
-      });
-
       let cursorX = 385;
       poes.forEach((poe, pIdx) => {
         const nodeId = poe.id || `poe_${fIdx}_${pIdx}`;
-        const children = poeChildren.get(nodeId) || [];
-        positioned.push({ ...poe, id: nodeId, x: cursorX, y: mainY, lp: "up", betweenText: `${fIdx + 1}층 라인 · ${poe.code || poe.label}`, st: "ok" });
-        children.forEach((ap, cIdx) => {
-          const apX = cursorX + (cIdx === 0 ? 0 : cIdx * 84);
-          const apY = mainY + 46;
-          branchEdges.push({ fromX: cursorX, fromY: mainY, toX: apX, toY: apY });
-          positioned.push({ ...ap, x: apX, y: apY, lp: "down", parentLabel: poe.code || poe.label, betweenText: `${poe.code || poe.label} 하위 AP`, st: "ok" });
-        });
-        cursorX += Math.max(98, (Math.max(1, children.length) - 1) * 84 + 94);
+        positioned.push({ ...poe, id: nodeId, x: cursorX, y: mainY, lp: "up", st: "ok" });
+        cursorX += 110;
       });
-      unlinkedAps.forEach((ap, uIdx) => positioned.push({ ...ap, x: cursorX + uIdx * 88, y: mainY, lp: "down", betweenText: `${fIdx + 1}층 직결 AP`, st: "ok" }));
+      aps.forEach((ap, uIdx) => positioned.push({ ...ap, x: cursorX + uIdx * 88, y: mainY, lp: "down", st: "ok" }));
     });
     return { stations: positioned, branchEdges, activeFloors };
   }
 
   function renderMap() {
     const locked = !Auth.user();
-    const mapLive = $("#mapLive");
-    const mapLocked = $("#mapLocked");
-    if (mapLive) mapLive.classList.toggle("hidden", locked);
-    if (mapLocked) mapLocked.classList.toggle("hidden", !locked);
-
-    if (locked && mapLive && mapLocked) {
+    $("#mapLive")?.classList.toggle("hidden", locked);
+    $("#mapLocked")?.classList.toggle("hidden", !locked);
+    if (locked) {
       if ($("#netmap")) $("#netmap").innerHTML = "";
       if ($("#mapAlert")) $("#mapAlert").innerHTML = "";
       return;
     }
-
     const allSchools = Schools.all();
     const savedSchool = store.get("active_school", "");
     const activeSchool = (savedSchool && allSchools.includes(savedSchool) ? savedSchool : "") || allSchools[0] || "";
     const openRecs = activeSchool ? Records.all().filter((r) => r.school === activeSchool && r.status !== "자동 복구" && r.status !== "가이드 해결") : [];
-
     const byPlace = {};
     for (const r of openRecs) {
       if (!r.place) continue;
@@ -750,32 +575,23 @@
       const prev = byPlace[r.place];
       if (!prev || (prev.st !== "bad" && next.st === "bad")) byPlace[r.place] = { ...next, faultName: r.faultName, message: r.message };
     }
-
-    const { stations: floorStations, branchEdges, activeFloors } = buildFloorStations(
-      activeSchool ? Places.all(activeSchool) : [],
-      activeSchool ? Places.devices(activeSchool) : []
-    );
-
+    const { stations: floorStations, branchEdges, activeFloors } = buildFloorStations(activeSchool ? Places.all(activeSchool) : [], activeSchool ? Places.devices(activeSchool) : []);
     const items = [...CORE_STATIONS, ...floorStations].map((s) => {
       const hit = (s.rawName && byPlace[s.rawName]) || (s.place && byPlace[s.place]) || null;
       return hit ? { ...s, st: hit.st, issue: hit.issue, recNote: hit.message } : { ...s, st: "ok", issue: null, recNote: "" };
     });
-
     if ($("#mapSchool")) {
-      if (!allSchools.length) {
-        $("#mapSchool").innerHTML = `<span class="small">등록된 학교가 없습니다</span>`;
-      } else {
-        $("#mapSchool").innerHTML = `<select class="in sm" id="mapSchoolSelect" style="width:auto;min-width:136px;max-width:205px;background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.35);font-weight:600;font-size:13px;padding:4px 8px;border-radius:8px">${allSchools.map((sc) => `<option value="${esc(sc)}" ${sc === activeSchool ? "selected" : ""} style="color:#111;background:#fff">${esc(sc)}</option>`).join("")}</select>`;
-        $("#mapSchoolSelect")?.addEventListener("change", async (e) => {
-          const chosen = e.target.value;
-          store.set("active_school", chosen);
-          renderMap();
-          await Places.sync(chosen);
-          if (store.get("active_school", "") === chosen && current === "home") renderMap();
-        });
-      }
+      $("#mapSchool").innerHTML = allSchools.length
+        ? `<select class="in sm" id="mapSchoolSelect" style="width:auto;min-width:136px;max-width:205px;background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.35);font-weight:600;font-size:13px;padding:4px 8px;border-radius:8px">${allSchools.map((sc) => `<option value="${esc(sc)}" ${sc === activeSchool ? "selected" : ""} style="color:#111;background:#fff">${esc(sc)}</option>`).join("")}</select>`
+        : `<span class="small">등록된 학교가 없습니다</span>`;
+      $("#mapSchoolSelect")?.addEventListener("change", async (e) => {
+        const chosen = e.target.value;
+        store.set("active_school", chosen);
+        renderMap();
+        await Places.sync(chosen);
+        if (store.get("active_school", "") === chosen && current === "home") renderMap();
+      });
     }
-
     const maxRowX = (y) => {
       const rowNodes = items.filter((s) => s.y === y);
       return rowNodes.length ? Math.max(...rowNodes.map((s) => s.x + 18)) : 410;
@@ -784,8 +600,7 @@
     if (activeFloors[0]) lines.push(`M285 60 L345 ${FLOOR_Y[0]} H${maxRowX(FLOOR_Y[0])}`);
     if (activeFloors[1]) lines.push(`M285 60 V${FLOOR_Y[1]} H${maxRowX(FLOOR_Y[1])}`);
     if (activeFloors[2]) lines.push(`M285 60 L245 100 V${FLOOR_Y[2]} H${maxRowX(FLOOR_Y[2])}`);
-    branchEdges.forEach((e) => lines.push(e.fromX === e.toX ? `M${e.fromX} ${e.fromY} V${e.toY}` : `M${e.fromX} ${e.fromY} V${e.toY} H${e.toX}`));
-
+    branchEdges.forEach((e) => lines.push(`M${e.fromX} ${e.fromY} V${e.toY} H${e.toX}`));
     const svgEl = $("#netmap");
     if (!svgEl) return;
     svgEl.setAttribute("viewBox", `0 0 ${Math.max(660, ...items.map((s) => s.x + 60))} ${Math.max(250, ...items.map((s) => s.y + 72))}`);
@@ -799,42 +614,42 @@
       return `<g class="station" data-id="${s.id}" tabindex="0" role="button">${s.st !== "ok" ? `<circle class="pulse" cx="${s.x}" cy="${s.y}" r="${r + 2}" fill="${ST_COL[s.st]}"/>` : ""}<circle class="o" cx="${s.x}" cy="${s.y}" r="${r}" fill="${fill}" stroke="${ring}" stroke-width="${s.big ? 4.5 : 3.5}"/><text x="${s.x}" y="${baseY}" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="${s.st === "ok" ? 500 : 700}">${linesText.map((part, idx) => `<tspan x="${s.x}" dy="${idx === 0 ? 0 : 12}">${esc(part)}</tspan>`).join("")}</text></g>`;
     }).join("");
     svgEl.innerHTML = svg;
-
     $$("#netmap .station").forEach((g) => {
-      const open = () => {
+      g.addEventListener("click", () => {
         const s = items.find((x) => x.id === g.dataset.id);
         if (!s) return;
         const cleanLabel = splitLabelLines(s.label).join(" ");
         if (s.st !== "ok") {
           const f = faultById(s.issue) || faultById("ap_down") || { name: "네트워크 장애", cause: "점검이 필요합니다." };
-          prefill = { school: activeSchool, place: s.rawName || s.place || cleanLabel, symptoms: [f.id === "ap_down" ? "와이파이가 안 보여요" : "와이파이가 자꾸 끊겨요"], message: s.recNote || `${cleanLabel} ${f.name} 증상이 있어요.` };
+          prefill = { school: activeSchool, place: s.rawName || s.place || cleanLabel, message: s.recNote || `${cleanLabel} ${f.name} 증상이 있어요.` };
           openModal(`<span class="pill ${s.st === "bad" ? "bad" : "warn"}">${s.st === "bad" ? "장애" : "주의"}</span><h2>${esc(cleanLabel)}</h2><p>${esc(f.name)} 의심. ${esc(f.cause)}</p><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="mGo">이 장애 진단하기</button><button class="btn ghost" id="mClose">닫기</button></div>`);
           $("#mGo").onclick = () => { if (!requireLoggedIn("장애 진단")) return; closeModal(); go("diagnose"); };
           $("#mClose").onclick = closeModal;
         } else {
           toast(`${cleanLabel}: 정상 동작 중입니다`);
         }
-      };
-      g.addEventListener("click", open);
+      });
     });
-
     const bads = items.filter((x) => x.st === "bad");
     const warns = items.filter((x) => x.st === "warn");
     const focus = bads[0] || warns[0];
     if ($("#mapAlert")) {
-      if (!focus) {
-        $("#mapAlert").innerHTML = `<i class="dot ok"></i><span><b>미해결 장애 없음</b></span>`;
-      } else {
-        $("#mapAlert").innerHTML = `<i class="dot ${bads.length ? "bad" : "warn"}"></i><span>${bads.length ? "장애 접수" : "주의"}</span><button class="btn primary sm" id="mapGo">바로 진단</button>`;
-        $("#mapGo").onclick = () => { if (!requireLoggedIn("장애 진단")) return; $(`#netmap [data-id="${focus.id}"]`)?.dispatchEvent(new Event("click")); };
-      }
+      $("#mapAlert").innerHTML = !focus
+        ? `<i class="dot ok"></i><span><b>미해결 장애 없음</b></span>`
+        : `<i class="dot ${bads.length ? "bad" : "warn"}"></i><span>${bads.length ? "장애 접수" : "주의"}</span><button class="btn primary sm" id="mapGo">바로 진단</button>`;
+      $("#mapGo")?.addEventListener("click", () => { if (!requireLoggedIn("장애 진단")) return; $(`#netmap [data-id="${focus.id}"]`)?.dispatchEvent(new Event("click")); });
     }
   }
 
   function renderHome() {
+    if ($("#heroFaults") && !$("#heroFaults").innerHTML.trim()) {
+      $("#heroFaults").innerHTML = (window.FAULTS || []).slice(0, 6).map((f) => `<span class="chip">${esc(f.name)}</span>`).join("");
+    }
     renderMap();
-    const sc = resolveSchoolName();
-    Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
+    if (Auth.user()) {
+      const sc = resolveSchoolName();
+      Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
+    }
     if ($("#noticeList")) $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
   }
 
@@ -862,6 +677,18 @@
       $("#dxSymptoms").innerHTML = (window.SYMPTOMS || []).map((s) => `<button type="button" class="chip" aria-pressed="false">${esc(s.label)}</button>`).join("");
       $$("#dxSymptoms .chip").forEach((c) => c.addEventListener("click", () => c.setAttribute("aria-pressed", String(c.getAttribute("aria-pressed") !== "true"))));
     }
+    $("#dxFile")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      dxLog = await f.text();
+      $("#dxFileName").textContent = f.name;
+      $("#dxFileOn")?.classList.remove("hidden");
+    });
+    $("#dxFileDel")?.addEventListener("click", () => {
+      dxLog = "";
+      if ($("#dxFile")) $("#dxFile").value = "";
+      $("#dxFileOn")?.classList.add("hidden");
+    });
     $("#dxForm")?.addEventListener("submit", (e) => { e.preventDefault(); runDiagnose(); });
   }
   function renderDiagnose() {
@@ -886,6 +713,7 @@
     const message = ($("#dxMsg")?.value || "").trim();
     const symptoms = $$("#dxSymptoms .chip[aria-pressed=true]").map((c) => c.textContent);
     if (!message && !symptoms.length && !dxLog) { if ($("#dxErr")) $("#dxErr").textContent = "증상이나 오류 내용을 입력해 주세요."; return; }
+    if ($("#dxErr")) $("#dxErr").textContent = "";
     running = true; if ($("#dxBtn")) $("#dxBtn").disabled = true;
     const school = $("#dxSchool")?.value || resolveSchoolName();
     const place = $("#dxPlace")?.value || "";
@@ -901,9 +729,69 @@
   }
 
   /* =========================================================
+     로그 분석 (#logText, #logRun, #logFile, #logSample, #logSummary, #logOut)
+     ========================================================= */
+  let logInit = false;
+  function analyzeLogText(raw) {
+    const lines = String(raw || "").split(/\r?\n/).filter((l) => l.trim());
+    const errLines = lines.filter((l) => /\b(ERROR|WARN|FAIL|TIMEOUT|DOWN)\b/i.test(l));
+    const lower = raw.toLowerCase();
+    const hits = (window.FAULTS || [])
+      .map((f) => ({
+        f,
+        score: (f.keys || []).reduce((acc, k) => acc + (lower.includes(String(k).toLowerCase()) ? 1 : 0), 0),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
+
+    if ($("#logSummary")) {
+      $("#logSummary").innerHTML = `
+        <p>총 <b>${lines.length}</b>줄 · 오류/경고 의심 <b>${errLines.length}</b>줄</p>
+        ${hits.length ? `<ul style="margin:8px 0 0 18px">${hits.map((h) => `<li><b>${esc(h.f.name)}</b> (키워드 ${h.score}건)</li>`).join("")}</ul>` : `<p class="small muted">일치하는 장애 키워드가 없습니다.</p>`}
+      `;
+    }
+    if ($("#logOut")) {
+      $("#logOut").classList.remove("hidden");
+      $("#logOut").innerHTML = `
+        <div class="panel">
+          <h3>주요 오류 라인 (${Math.min(errLines.length, 12)}/${errLines.length})</h3>
+          <pre style="white-space:pre-wrap;font-size:12px;margin-top:8px">${esc(errLines.slice(0, 12).join("\n") || "오류/경고 라인 없음")}</pre>
+        </div>
+      `;
+    }
+  }
+  function initLogs() {
+    if (logInit) return; logInit = true;
+    $("#logSample")?.addEventListener("click", () => {
+      if ($("#logText")) $("#logText").value = window.SAMPLE_LOG || "";
+      toast("샘플 로그를 불러왔습니다");
+      analyzeLogText($("#logText")?.value || "");
+    });
+    $("#logRun")?.addEventListener("click", () => {
+      const raw = ($("#logText")?.value || "").trim();
+      if (!raw) { toast("로그를 입력하거나 샘플을 불러오세요"); return; }
+      analyzeLogText(raw);
+    });
+    $("#logFile")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const txt = await f.text();
+      if ($("#logText")) $("#logText").value = txt;
+      toast(`${f.name} 파일을 불러왔습니다`);
+      analyzeLogText(txt);
+    });
+  }
+  function renderLogs() {
+    if (!requireLoggedIn("로그 분석")) return;
+    initLogs();
+  }
+
+  /* =========================================================
      가이드 / 이력
      ========================================================= */
   function renderGuides() {
+    if (!requireLoggedIn("해결 가이드")) return;
     if ($("#gList") && !$("#gList").innerHTML.trim()) {
       $("#gList").innerHTML = (window.FAULTS || []).map((f) => `<div class="guide"><h3>${esc(f.name)}</h3><p>${esc(f.cause)}</p></div>`).join("");
     }
@@ -911,9 +799,10 @@
   function renderHistory() {
     if (!requireLoggedIn("장애 이력")) return;
     const rows = Records.all();
-    const body = $("#hBody");
-    if (body) {
-      body.innerHTML = rows.map((r) => `<tr><td>${esc(fmt(r.date))}</td><td>${esc(r.school)}</td><td>${esc(r.place)}</td><td>${esc(r.faultName)}</td><td>${statusPill(r.status)}</td><td>${r.minutes != null ? `${r.minutes}분` : "-"}</td></tr>`).join("");
+    if ($("#hCount")) $("#hCount").textContent = `총 ${rows.length}건`;
+    if ($("#hEmpty")) $("#hEmpty").classList.toggle("hidden", rows.length > 0);
+    if ($("#hBody")) {
+      $("#hBody").innerHTML = rows.map((r) => `<tr><td>${esc(fmt(r.date))}</td><td>${esc(r.school)}</td><td>${esc(r.place)}</td><td>${esc(r.faultName)}</td><td>${statusPill(r.status)}</td><td class="num">${r.minutes != null ? `${r.minutes}분` : "-"}</td></tr>`).join("");
     }
   }
 
@@ -942,14 +831,38 @@
   }
 
   /* =========================================================
-     로그인
+     로그인 (#lgHint에 데모 계정 안내 + 자동 입력)
      ========================================================= */
   let loginRole = "teacher";
+  function renderDemoHint(role) {
+    const hint = $("#lgHint");
+    if (!hint) return;
+    const currentDemo = USERS.find((u) => u.role === role) || USERS[0];
+    hint.innerHTML = `
+      <div class="small muted" style="margin-top:12px">
+        <div><b>데모 계정</b> — ${role === "admin" ? "유지보수 관리자" : "교직원"}: <code>${esc(currentDemo.id)}</code> / <code>${esc(currentDemo.pw)}</code></div>
+        <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          ${USERS.map((u) => `<button type="button" class="btn ghost sm" data-demo-role="${esc(u.role)}">${esc(u.name)} 자동 입력</button>`).join("")}
+        </div>
+      </div>
+    `;
+    $$("[data-demo-role]", hint).forEach((btn) => {
+      btn.onclick = () => {
+        const u = USERS.find((x) => x.role === btn.dataset.demoRole);
+        if (!u) return;
+        loginRole = u.role;
+        if ($("#lgId")) $("#lgId").value = u.id;
+        if ($("#lgPw")) $("#lgPw").value = u.pw;
+        renderLogin(u.role);
+      };
+    });
+  }
   function renderLogin(presetRole) {
     if (presetRole) loginRole = presetRole;
     $("#tabT")?.setAttribute("aria-selected", String(loginRole !== "admin"));
     $("#tabA")?.setAttribute("aria-selected", String(loginRole === "admin"));
     if ($("#lgErr")) $("#lgErr").textContent = "";
+    renderDemoHint(loginRole);
   }
   $("#tabT")?.addEventListener("click", () => renderLogin("teacher"));
   $("#tabA")?.addEventListener("click", () => renderLogin("admin"));
