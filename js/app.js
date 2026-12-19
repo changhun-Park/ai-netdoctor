@@ -884,24 +884,121 @@ async sync() {
     return { stations: positioned, branchEdges, activeFloors };
   }
 
-function renderMap()
+function renderMap() {
+    const mapLive = $("#mapLive");
+    const mapLocked = $("#mapLocked");
+    const svgEl = $("#netmap");
+    const alertEl = $("#mapAlert");
+    const locked = !Auth.user();
+    mapLive?.classList.toggle("hidden", locked);
+    mapLocked?.classList.toggle("hidden", !locked);
+    if (locked) {
+      if (svgEl) svgEl.innerHTML = "";
+      if (alertEl) alertEl.innerHTML = "";
+      return;
+    }
+    if (!svgEl) return;
+
+    const allSchools = Schools.all();
+    const savedSchool = store.get("active_school", "");
+    const activeSchool = (savedSchool && allSchools.includes(savedSchool) ? savedSchool : "") || allSchools[0] || "";
+    const openRecs = activeSchool ? Records.all().filter((r) => r.school === activeSchool && r.status !== "자동 복구" && r.status !== "가이드 해결") : [];
+    const byPlace = {};
+    for (const r of openRecs) {
+      if (!r.place) continue;
+      const next = faultToMapState(r);
+      const prev = byPlace[r.place];
+      if (!prev || (prev.st !== "bad" && next.st === "bad")) byPlace[r.place] = { ...next, faultName: r.faultName, message: r.message };
+    }
+    const schoolPlaces = activeSchool ? Places.all(activeSchool) : [];
+    const extraDevices = activeSchool ? Places.devices(activeSchool) : [];
+    const { stations: floorStations, branchEdges, activeFloors } = buildFloorStations(schoolPlaces, extraDevices);
+    const items = [...CORE_STATIONS, ...floorStations].map((s) => {
+      const hit = (s.rawName && byPlace[s.rawName]) || (s.place && byPlace[s.place]) || null;
+      return hit ? { ...s, st: hit.st, issue: hit.issue, recNote: hit.message } : { ...s, st: "ok", issue: null, recNote: "" };
+    });
+
+    if ($("#mapSchool")) {
+      if (!allSchools.length) {
+        $("#mapSchool").innerHTML = `<span class="small">등록된 학교가 없습니다</span>`;
+      } else {
+        $("#mapSchool").innerHTML = `<select class="in sm" id="mapSchoolSelect" aria-label="노선도 조회 학교 선택" style="width:auto;min-width:136px;max-width:205px;background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.35);font-weight:600;font-size:13px;padding:4px 8px;border-radius:8px">${allSchools.map((sc) => `<option value="${esc(sc)}" ${sc === activeSchool ? "selected" : ""} style="color:#111;background:#fff">${esc(sc)}</option>`).join("")}</select>`;
+        $("#mapSchoolSelect")?.addEventListener("change", async (e) => {
+          const chosen = e.target.value;
+          store.set("active_school", chosen);
+          renderMap();
+          await Places.sync(chosen);
+          if (store.get("active_school", "") === chosen && current === "home") renderMap();
+        });
+      }
+    }
+
+    const maxRowX = (y) => {
+      const rowNodes = items.filter((s) => s.y === y);
+      return rowNodes.length ? Math.max(...rowNodes.map((s) => s.x + 18)) : 410;
+    };
+    const lines = ["M65 60 H285"];
+    if (activeFloors[0]) lines.push(`M285 60 L345 ${FLOOR_Y[0]} H${maxRowX(FLOOR_Y[0])}`);
+    if (activeFloors[1]) lines.push(`M285 60 V${FLOOR_Y[1]} H${maxRowX(FLOOR_Y[1])}`);
+    if (activeFloors[2]) lines.push(`M285 60 L245 100 V${FLOOR_Y[2]} H${maxRowX(FLOOR_Y[2])}`);
+    branchEdges.forEach((e) => lines.push(e.fromX === e.toX ? `M${e.fromX} ${e.fromY} V${e.toY}` : `M${e.fromX} ${e.fromY} V${e.toY} H${e.toX}`));
+
+    const viewW = Math.max(660, ...items.map((s) => s.x + 60));
+    const viewH = Math.max(250, ...items.map((s) => s.y + 72));
+    svgEl.setAttribute("viewBox", `0 0 ${viewW} ${viewH}`);
+
+    let svg = lines.map((d) => `<path d="${d}" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>`).join("");
+    svg += items.map((s) => {
+      const r = s.big ? 10 : 8;
+      const isUp = s.lp === "up";
+      const linesText = splitLabelLines(s.label);
+      const linePitch = 12;
+      const baseY = isUp ? s.y - 16 - (linesText.length - 1) * linePitch : s.y + 19;
+      const textSvg = `<text x="${s.x}" y="${baseY}" text-anchor="middle" fill="#fff" font-size="10.5" font-weight="${s.st === "ok" ? 500 : 700}">${linesText.map((part, idx) => `<tspan x="${s.x}" dy="${idx === 0 ? 0 : linePitch}">${esc(part)}</tspan>`).join("")}</text>`;
+      const fill = s.st === "bad" ? ST_COL.bad : "#fff";
+      const ring = s.st === "ok" && !s.big ? "#0847c7" : ST_COL[s.st];
+      return `<g class="station" data-id="${s.id}" tabindex="0" role="button">${s.st !== "ok" ? `<circle class="pulse" cx="${s.x}" cy="${s.y}" r="${r + 2}" fill="${ST_COL[s.st]}"/>` : ""}<circle class="o" cx="${s.x}" cy="${s.y}" r="${r}" fill="${fill}" stroke="${ring}" stroke-width="${s.big ? 4.5 : 3.5}"/>${textSvg}</g>`;
+    }).join("");
+    svgEl.innerHTML = svg;
+
+    $$("#netmap .station").forEach((g) => {
+      const open = () => {
+        const s = items.find((x) => x.id === g.dataset.id);
+        if (!s) return;
+        const cleanLabel = splitLabelLines(s.label).join(" ");
+        if (s.st !== "ok") {
+          const f = faultById(s.issue) || faultById("ap_down") || { name: "네트워크 장애", cause: "점검이 필요합니다." };
+          prefill = { school: activeSchool, place: s.rawName || s.place || cleanLabel, symptoms: f.id === "ap_down" ? ["와이파이가 안 보여요"] : ["와이파이가 자꾸 끊겨요"], message: s.recNote || `${cleanLabel} ${f.name} 증상이 있어요.` };
+          openModal(`<span class="pill ${s.st === "bad" ? "bad" : "warn"}">${s.st === "bad" ? "장애" : "주의"}</span><h2>${esc(cleanLabel)}</h2><p>${esc(f.name)} 의심. ${esc(f.cause)}</p><div style="margin-top:18px;display:flex;gap:10px"><button class="btn primary" id="mGo">이 장애 진단하기</button><button class="btn ghost" id="mClose">닫기</button></div>`);
+          $("#mGo").onclick = () => { closeModal(); go("diagnose"); };
+          $("#mClose").onclick = closeModal;
+        } else toast(`${cleanLabel}: 정상 동작 중입니다`);
+      };
+      g.addEventListener("click", open);
+      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
+
+    const bads = items.filter((x) => x.st === "bad");
+    const warns = items.filter((x) => x.st === "warn");
+    const focus = bads[0] || warns[0];
+    if (!alertEl) return;
+    if (!focus) {
+      alertEl.innerHTML = `<i class="dot ok"></i><span><b>미해결 장애 없음</b></span>`;
+    } else {
+      const parts = [];
+      if (bads.length) parts.push(`<b>${bads.map((x) => `${esc(splitLabelLines(x.label).join(" "))} 장애 접수`).join(", ")}</b>`);
+      if (warns.length) parts.push(`${warns.map((x) => `${esc(splitLabelLines(x.label).join(" "))} 주의`).join(", ")}`);
+      alertEl.innerHTML = `<i class="dot ${bads.length ? "bad" : "warn"}"></i><span>${parts.join(", ")}</span><button class="btn primary sm" id="mapGo">바로 진단</button>`;
+      $("#mapGo").onclick = () => $(`#netmap [data-id="${focus.id}"]`)?.dispatchEvent(new Event("click"));
+    }
+  }
 
   function renderHome() {
     renderMap();
     const sc = resolveSchoolName();
-    Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => {
-      if (current === "home") renderMap();
-    });
-    $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
+    Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
+    if ($("#noticeList")) $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
   }
-
-  /* =========================================================
-     장애 진단
-     ========================================================= */
-  let prefill = null;
-  let dxLog = "";
-  let dxInit = false;
-
   function populateDxPlaces(school, preferredPlace = "") {
     const allPlaces = Places.all(school);
     $("#dxPlace").innerHTML = allPlaces.map((p) => `<option>${esc(p)}</option>`).join("");
