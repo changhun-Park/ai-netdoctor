@@ -162,7 +162,6 @@
   const Records = {
     all() {
       const r = store.get("records", []);
-      Records.sync().catch(() => { });
       return Array.isArray(r) ? r : [];
     },
     async sync() {
@@ -273,7 +272,7 @@
   const Schools = {
     all() {
       const saved = store.get("schools", null);
-      if (Array.isArray(saved)) {
+      if (Array.isArray(saved) && saved.length) {
         window.SCHOOLS = saved;
         return saved;
       }
@@ -285,7 +284,7 @@
           const res = await fetch(`${apiBase()}/api/bootstrap`);
           if (res.ok) {
             const data = await res.json();
-            if (Array.isArray(data?.schools)) {
+            if (Array.isArray(data?.schools) && data.schools.length) {
               window.SCHOOLS = data.schools;
               store.set("schools", data.schools);
               return data.schools;
@@ -294,7 +293,7 @@
         }
         if (SB.enabled()) {
           const rows = await SB.req("GET", "schools", { query: "?select=*&order=id.asc" });
-          if (Array.isArray(rows)) {
+          if (Array.isArray(rows) && rows.length) {
             const names = rows.map((r) => r.name).filter(Boolean);
             window.SCHOOLS = names;
             store.set("schools", names);
@@ -415,8 +414,8 @@
       const sc = resolveSchoolName(school);
       if (!sc) return [];
       const list = getPlacesMap()[sc];
-      if (Array.isArray(list)) { window.PLACES = list; return list; }
-      return [];
+      if (Array.isArray(list) && list.length) { window.PLACES = list; return list; }
+      return Array.isArray(window.PLACES) ? window.PLACES : [];
     },
     devices(school = "") {
       const sc = resolveSchoolName(school);
@@ -437,7 +436,7 @@
               query: `?select=id,name,school&school=eq.${encodeURIComponent(sc)}&order=id.asc`,
             });
           }
-          if (Array.isArray(rows)) {
+          if (Array.isArray(rows) && rows.length) {
             const names = rows.map((r) => r.name).filter(Boolean);
             setPlacesForSchool(sc, names);
             const restored = [];
@@ -481,7 +480,10 @@
           const res = await fetch(`${apiBase()}/api/bootstrap?school=${encodeURIComponent(sc)}`);
           if (res.ok) {
             const data = await res.json();
-            if (Array.isArray(data?.places)) { setPlacesForSchool(sc, data.places); return data.places; }
+            if (Array.isArray(data?.places) && data.places.length) {
+              setPlacesForSchool(sc, data.places);
+              return data.places;
+            }
           }
         }
       } catch (e) {
@@ -659,14 +661,6 @@
     const m = raw.match(/^(PoE-\d+|AP-\d+)\s+(.+)$/i);
     if (m) return [m[1].toUpperCase(), cleanPart(m[2])].filter(Boolean);
     return [cleanPart(raw)];
-  }
-
-  function formatPlaceChipLabel(placeName, extra) {
-    const cleanPlace = String(placeName || "").trim().replace(/^\((.*)\)$/, "$1").trim();
-    const parsed = parseDeviceFromPlaceName(cleanPlace);
-    if (parsed) return parsed.place && parsed.place !== parsed.code ? `${parsed.code} ${parsed.place}` : parsed.code;
-    if (extra?.code) return cleanPlace && cleanPlace !== extra.code ? `${extra.code} ${cleanPlace}` : extra.code;
-    return cleanPlace;
   }
 
   function buildFloorStations(schoolPlaces, extraDevices) {
