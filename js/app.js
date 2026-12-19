@@ -1869,10 +1869,22 @@ function renderMap() {
     $("#lgPw").value = acc.pw;
     $("#lgErr").textContent = "";
     if (autoSubmit) {
-      $("#loginForm").requestSubmit();
-    } else {
-      toast(`${acc.name} 데모 계정이 입력되었습니다`);
+   $("#loginForm")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const id = ($("#lgId")?.value || "").trim();
+    const pw = $("#lgPw")?.value || "";
+    const u = Auth.login(id, pw, loginRole);
+    if (!u) {
+      if ($("#lgErr")) $("#lgErr").textContent = "아이디, 비밀번호 또는 역할 탭을 다시 확인해 주세요.";
+      return;
     }
+    store.set("user", u);
+    renderWho();
+    toast(`${u.name}님, 환영합니다`);
+    const next = u.role === "admin" ? "dashboard" : "home";
+    go(next);
+    if (next === "home" && typeof renderMap === "function") renderMap();
+  });
   }
 
   function renderLogin(presetRole) {
