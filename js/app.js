@@ -213,59 +213,6 @@
         }
       })();
     },
-    update(id, patch) {
-      const list = Records.all();
-      const i = list.findIndex((x) => x.id === id);
-      if (i > -1) {
-        Object.assign(list[i], patch);
-        store.set("records", list);
-      }
-      (async () => {
-        try {
-          if (apiBase()) {
-            await fetch(`${apiBase()}/api/records/${encodeURIComponent(id)}`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(patch),
-            });
-            return;
-          }
-          if (SB.enabled()) {
-            const dbPatch = {};
-            if ("status" in patch) dbPatch.status = patch.status;
-            if ("minutes" in patch) dbPatch.minutes = patch.minutes;
-            if ("ticket" in patch) dbPatch.ticket = patch.ticket;
-            if ("tel" in patch) dbPatch.tel = patch.tel;
-            if ("faultId" in patch) dbPatch.fault_id = patch.faultId;
-            if ("faultName" in patch) dbPatch.fault_name = patch.faultName;
-            if ("message" in patch) dbPatch.message = patch.message;
-            if ("confidence" in patch) dbPatch.confidence = patch.confidence;
-            await SB.req("PATCH", "incident_records", {
-              query: `?id=eq.${encodeURIComponent(id)}`,
-              body: dbPatch,
-            });
-          }
-        } catch (e) {
-          console.warn("이력 수정 폴백:", e.message);
-        }
-      })();
-    },
-    remove(id) {
-      store.set("records", Records.all().filter((x) => x.id !== id));
-      (async () => {
-        try {
-          if (apiBase()) {
-            await fetch(`${apiBase()}/api/records/${encodeURIComponent(id)}`, { method: "DELETE" });
-            return;
-          }
-          if (SB.enabled()) {
-            await SB.req("DELETE", "incident_records", { query: `?id=eq.${encodeURIComponent(id)}` });
-          }
-        } catch (e) {
-          console.warn("이력 삭제 폴백:", e.message);
-        }
-      })();
-    },
   };
 
   /* ---------- 학교 목록 (Supabase schools 연동) ---------- */
@@ -313,7 +260,6 @@
     "2층": { id: "f2", label: "2층 라인", y: 265, baseX: 390 },
     "3층": { id: "f3", label: "3층 라인", y: 400, baseX: 390 },
   };
-  const SWITCH_TO_FLOOR = { f1: "1층", f2: "2층", f3: "3층" };
 
   function resolveSchoolName(school = "") {
     const clean = String(school || "").trim();
@@ -544,13 +490,33 @@
       const mainY = FLOOR_Y[fIdx];
       const poes = list.filter((d) => d.big);
       const aps = list.filter((d) => !d.big);
+      const poeChildren = new Map();
+      poes.forEach((p, idx) => poeChildren.set(p.id || `poe_${fIdx}_${idx}`, []));
+      const unlinkedAps = [];
+      aps.forEach((ap, i) => {
+        let matchedPoe = poes.find((p) => p.id === ap.parentId);
+        if (!matchedPoe && ap.parentLabel) {
+          const pl = String(ap.parentLabel).toLowerCase();
+          matchedPoe = poes.find((p) => String(p.code || "").toLowerCase() === pl || String(p.label || "").toLowerCase() === pl);
+        }
+        if (!matchedPoe && poes.length > 0) matchedPoe = poes[i % poes.length];
+        if (matchedPoe) poeChildren.get(matchedPoe.id || `poe_${fIdx}_${poes.indexOf(matchedPoe)}`).push(ap);
+        else unlinkedAps.push(ap);
+      });
       let cursorX = 385;
       poes.forEach((poe, pIdx) => {
         const nodeId = poe.id || `poe_${fIdx}_${pIdx}`;
+        const children = poeChildren.get(nodeId) || [];
         positioned.push({ ...poe, id: nodeId, x: cursorX, y: mainY, lp: "up", st: "ok" });
-        cursorX += 110;
+        children.forEach((ap, cIdx) => {
+          const apX = cursorX + (cIdx === 0 ? 0 : cIdx * 84);
+          const apY = mainY + 46;
+          branchEdges.push({ fromX: cursorX, fromY: mainY, toX: apX, toY: apY });
+          positioned.push({ ...ap, x: apX, y: apY, lp: "down", st: "ok" });
+        });
+        cursorX += Math.max(98, (Math.max(1, children.length) - 1) * 84 + 94);
       });
-      aps.forEach((ap, uIdx) => positioned.push({ ...ap, x: cursorX + uIdx * 88, y: mainY, lp: "down", st: "ok" }));
+      unlinkedAps.forEach((ap, uIdx) => positioned.push({ ...ap, x: cursorX + uIdx * 88, y: mainY, lp: "down", st: "ok" }));
     });
     return { stations: positioned, branchEdges, activeFloors };
   }
@@ -582,7 +548,7 @@
     });
     if ($("#mapSchool")) {
       $("#mapSchool").innerHTML = allSchools.length
-        ? `<select class="in sm" id="mapSchoolSelect" style="width:auto;min-width:136px;max-width:205px;background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.35);font-weight:600;font-size:13px;padding:4px 8px;border-radius:8px">${allSchools.map((sc) => `<option value="${esc(sc)}" ${sc === activeSchool ? "selected" : ""} style="color:#111;background:#fff">${esc(sc)}</option>`).join("")}</select>`
+        ? `<span style="margin-right:8px;font-size:13px;opacity:.9">학교 선택</span><select class="in sm" id="mapSchoolSelect" style="width:auto;min-width:136px;max-width:205px;background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.35);font-weight:600;font-size:13px;padding:4px 8px;border-radius:8px">${allSchools.map((sc) => `<option value="${esc(sc)}" ${sc === activeSchool ? "selected" : ""} style="color:#111;background:#fff">${esc(sc)}</option>`).join("")}</select>`
         : `<span class="small">등록된 학교가 없습니다</span>`;
       $("#mapSchoolSelect")?.addEventListener("change", async (e) => {
         const chosen = e.target.value;
@@ -600,7 +566,7 @@
     if (activeFloors[0]) lines.push(`M285 60 L345 ${FLOOR_Y[0]} H${maxRowX(FLOOR_Y[0])}`);
     if (activeFloors[1]) lines.push(`M285 60 V${FLOOR_Y[1]} H${maxRowX(FLOOR_Y[1])}`);
     if (activeFloors[2]) lines.push(`M285 60 L245 100 V${FLOOR_Y[2]} H${maxRowX(FLOOR_Y[2])}`);
-    branchEdges.forEach((e) => lines.push(`M${e.fromX} ${e.fromY} V${e.toY} H${e.toX}`));
+    branchEdges.forEach((e) => lines.push(e.fromX === e.toX ? `M${e.fromX} ${e.fromY} V${e.toY}` : `M${e.fromX} ${e.fromY} V${e.toY} H${e.toX}`));
     const svgEl = $("#netmap");
     if (!svgEl) return;
     svgEl.setAttribute("viewBox", `0 0 ${Math.max(660, ...items.map((s) => s.x + 60))} ${Math.max(250, ...items.map((s) => s.y + 72))}`);
@@ -634,23 +600,46 @@
     const warns = items.filter((x) => x.st === "warn");
     const focus = bads[0] || warns[0];
     if ($("#mapAlert")) {
-      $("#mapAlert").innerHTML = !focus
-        ? `<i class="dot ok"></i><span><b>미해결 장애 없음</b></span>`
-        : `<i class="dot ${bads.length ? "bad" : "warn"}"></i><span>${bads.length ? "장애 접수" : "주의"}</span><button class="btn primary sm" id="mapGo">바로 진단</button>`;
-      $("#mapGo")?.addEventListener("click", () => { if (!requireLoggedIn("장애 진단")) return; $(`#netmap [data-id="${focus.id}"]`)?.dispatchEvent(new Event("click")); });
+      if (!focus) {
+        $("#mapAlert").innerHTML = `<i class="dot ok"></i><span><b>미해결 장애 없음</b></span>`;
+      } else {
+        const parts = [];
+        if (bads.length) parts.push(`${splitLabelLines(bads[0].label).join(" ")} 장애 접수`);
+        if (warns.length) parts.push(`${splitLabelLines(warns[0].label).join(" ")} 주의`);
+        $("#mapAlert").innerHTML = `<i class="dot ${bads.length ? "bad" : "warn"}"></i><span><b>${esc(parts.join(", "))}</b></span><button class="btn primary sm" id="mapGo">바로 진단</button>`;
+        $("#mapGo")?.addEventListener("click", () => { if (!requireLoggedIn("장애 진단")) return; $(`#netmap [data-id="${focus.id}"]`)?.dispatchEvent(new Event("click")); });
+      }
     }
   }
 
   function renderHome() {
-    if ($("#heroFaults") && !$("#heroFaults").innerHTML.trim()) {
-      $("#heroFaults").innerHTML = (window.FAULTS || []).slice(0, 6).map((f) => `<span class="chip">${esc(f.name)}</span>`).join("");
+    const homeSec = $('[data-view="home"]');
+    if (homeSec) homeSec.classList.remove("hidden");
+
+    if ($("#heroFaults")) {
+      const faults = Array.isArray(window.FAULTS) && window.FAULTS.length ? window.FAULTS : [];
+      $("#heroFaults").innerHTML = faults.map((f) => `<button type="button" class="hf-chip" data-fault="${esc(f.id)}">${esc(f.shortName || f.name)}</button>`).join("");
+      $$("#heroFaults .hf-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const f = faultById(btn.dataset.fault);
+          prefill = {
+            school: resolveSchoolName(),
+            place: Places.all(resolveSchoolName())[0] || "",
+            message: f ? `${f.name} 증상이 있어요.` : "",
+          };
+          if (!requireLoggedIn("장애 진단")) return;
+          go("diagnose");
+        });
+      });
     }
     renderMap();
     if (Auth.user()) {
       const sc = resolveSchoolName();
       Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
     }
-    if ($("#noticeList")) $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
+    if ($("#noticeList")) {
+      $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
+    }
   }
 
   /* =========================================================
@@ -839,7 +828,7 @@
     if (!hint) return;
     const currentDemo = USERS.find((u) => u.role === role) || USERS[0];
     hint.innerHTML = `
-      <div class="small muted" style="margin-top:12px">
+      <div class="small muted">
         <div><b>데모 계정</b> — ${role === "admin" ? "유지보수 관리자" : "교직원"}: <code>${esc(currentDemo.id)}</code> / <code>${esc(currentDemo.pw)}</code></div>
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
           ${USERS.map((u) => `<button type="button" class="btn ghost sm" data-demo-role="${esc(u.role)}">${esc(u.name)} 자동 입력</button>`).join("")}
