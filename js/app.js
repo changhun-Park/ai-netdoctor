@@ -85,7 +85,10 @@
       }
     }
     const admin = isAdmin(u);
-    $$("[data-admin-only], [data-nav='dashboard']").forEach((el) => el.classList.toggle("hidden", !admin));
+    $$("[data-admin-only], [data-nav='dashboard'], [data-page='dashboard'], [data-page='admin'], #navDashboard, #navAdmin, a[href='#dashboard'], a[href='#admin']").forEach((el) => {
+      el.classList.toggle("hidden", !admin);
+      el.style.display = admin ? "" : "none";
+    });
     $(".feats")?.classList.toggle("no-admin", !admin);
   }
 
@@ -575,7 +578,7 @@
 
   /* ---------- 라우터 ---------- */
   const VIEWS = ["home", "diagnose", "logs", "guides", "history", "dashboard", "login"];
-  const LOGIN_ONLY = ["diagnose", "logs", "guides", "history"];
+  const LOGIN_ONLY = ["diagnose", "logs", "history"];
   let current = "";
   let liveTimer = null;
   let afterLogin = null;
@@ -586,6 +589,8 @@
     if (h === "login-teacher") { h = "login"; loginRole = "teacher"; }
     if (h === "login-admin") { h = "login"; loginRole = "admin"; }
     if (!VIEWS.includes(h)) h = "home";
+
+    renderWho();
 
     if (h === "dashboard" && !isAdmin()) {
       toast(!Auth.user() ? "관리자 로그인이 필요합니다" : "관리자 대시보드는 유지보수 관리자만 이용할 수 있습니다");
@@ -728,9 +733,12 @@
 
   function renderMap() {
     const locked = !Auth.user();
-    $("#mapLive")?.classList.toggle("hidden", locked);
-    $("#mapLocked")?.classList.toggle("hidden", !locked);
-    if (locked) {
+    const mapLive = $("#mapLive");
+    const mapLocked = $("#mapLocked");
+    if (mapLive) mapLive.classList.toggle("hidden", locked);
+    if (mapLocked) mapLocked.classList.toggle("hidden", !locked);
+
+    if (locked && mapLive && mapLocked) {
       if ($("#netmap")) $("#netmap").innerHTML = "";
       if ($("#mapAlert")) $("#mapAlert").innerHTML = "";
       return;
@@ -831,10 +839,8 @@
 
   function renderHome() {
     renderMap();
-    if (Auth.user()) {
-      const sc = resolveSchoolName();
-      Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
-    }
+    const sc = resolveSchoolName();
+    Promise.all([Records.sync(), sc ? Places.sync(sc) : Promise.resolve([])]).then(() => { if (current === "home") renderMap(); });
     if ($("#noticeList")) $("#noticeList").innerHTML = (window.NOTICES || []).map((n) => `<li><span>${esc(n.title)}</span><time>${esc(n.date)}</time></li>`).join("");
   }
 
@@ -852,56 +858,75 @@
   function initDiagnose() {
     if (dxInit) return; dxInit = true;
     const initialSchool = resolveSchoolName();
-    $("#dxSchool").innerHTML = Schools.all().map((s) => `<option>${esc(s)}</option>`).join("");
-    if (Schools.all().includes(initialSchool)) $("#dxSchool").value = initialSchool;
-    populateDxPlaces($("#dxSchool").value);
-    $("#dxSchool").addEventListener("change", async () => { const sc = $("#dxSchool").value; populateDxPlaces(sc); await Places.sync(sc); populateDxPlaces(sc, $("#dxPlace").value); });
-    $("#dxSymptoms").innerHTML = (window.SYMPTOMS || []).map((s) => `<button type="button" class="chip" aria-pressed="false">${esc(s.label)}</button>`).join("");
-    $$("#dxSymptoms .chip").forEach((c) => c.addEventListener("click", () => c.setAttribute("aria-pressed", String(c.getAttribute("aria-pressed") !== "true"))));
-    $("#dxForm").addEventListener("submit", (e) => { e.preventDefault(); runDiagnose(); });
+    if ($("#dxSchool")) {
+      $("#dxSchool").innerHTML = Schools.all().map((s) => `<option>${esc(s)}</option>`).join("");
+      if (Schools.all().includes(initialSchool)) $("#dxSchool").value = initialSchool;
+      $("#dxSchool").addEventListener("change", async () => { const sc = $("#dxSchool").value; populateDxPlaces(sc); await Places.sync(sc); populateDxPlaces(sc, $("#dxPlace")?.value); });
+    }
+    populateDxPlaces($("#dxSchool")?.value);
+    if ($("#dxSymptoms")) {
+      $("#dxSymptoms").innerHTML = (window.SYMPTOMS || []).map((s) => `<button type="button" class="chip" aria-pressed="false">${esc(s.label)}</button>`).join("");
+      $$("#dxSymptoms .chip").forEach((c) => c.addEventListener("click", () => c.setAttribute("aria-pressed", String(c.getAttribute("aria-pressed") !== "true"))));
+    }
+    $("#dxForm")?.addEventListener("submit", (e) => { e.preventDefault(); runDiagnose(); });
   }
   function renderDiagnose() {
     if (!requireLoggedIn("장애 진단")) return;
     initDiagnose();
     const schools = Schools.all();
     const targetSchool = prefill?.school || schools[0] || "";
-    $("#dxSchool").innerHTML = schools.map((s) => `<option>${esc(s)}</option>`).join("");
-    if (schools.includes(targetSchool)) $("#dxSchool").value = targetSchool;
-    populateDxPlaces(targetSchool, prefill?.place || $("#dxPlace").value);
+    if ($("#dxSchool")) {
+      $("#dxSchool").innerHTML = schools.map((s) => `<option>${esc(s)}</option>`).join("");
+      if (schools.includes(targetSchool)) $("#dxSchool").value = targetSchool;
+    }
+    populateDxPlaces(targetSchool, prefill?.place || $("#dxPlace")?.value);
     if (prefill) {
-      $("#dxMsg").value = prefill.message || "";
+      if ($("#dxMsg")) $("#dxMsg").value = prefill.message || "";
       const auto = prefill.auto; prefill = null;
       if (auto) { runDiagnose(); return; }
     }
-    if (!$("#dxResult").dataset.state) $("#dxResult").innerHTML = `<div class="empty"><h3>증상을 입력해 주세요</h3></div>`;
+    if ($("#dxResult") && !$("#dxResult").dataset.state) $("#dxResult").innerHTML = `<div class="empty"><h3>증상을 입력해 주세요</h3></div>`;
   }
   async function runDiagnose() {
     if (!requireLoggedIn("장애 진단 및 접수") || running) return;
-    const message = $("#dxMsg").value.trim();
+    const message = ($("#dxMsg")?.value || "").trim();
     const symptoms = $$("#dxSymptoms .chip[aria-pressed=true]").map((c) => c.textContent);
-    if (!message && !symptoms.length && !dxLog) { $("#dxErr").textContent = "증상이나 오류 내용을 입력해 주세요."; return; }
-    running = true; $("#dxBtn").disabled = true;
-    const school = $("#dxSchool").value, place = $("#dxPlace").value;
+    if (!message && !symptoms.length && !dxLog) { if ($("#dxErr")) $("#dxErr").textContent = "증상이나 오류 내용을 입력해 주세요."; return; }
+    running = true; if ($("#dxBtn")) $("#dxBtn").disabled = true;
+    const school = $("#dxSchool")?.value || resolveSchoolName();
+    const place = $("#dxPlace")?.value || "";
     const result = window.Engine?.diagnose ? window.Engine.diagnose({ message, symptoms, log: dxLog }) : { matched: false, candidates: [] };
-    running = false; $("#dxBtn").disabled = false;
+    running = false; if ($("#dxBtn")) $("#dxBtn").disabled = false;
     const f = result.matched ? result.candidates[0] : { id: "unknown", name: "원인 미상", minutes: 60, cat: "기타", level: "보통", cause: "확인 필요", steps: [], evidence: [] };
     const rec = { id: "R" + Date.now().toString().slice(-6), date: new Date().toISOString(), school, place, faultId: f.id, faultName: f.name, message: message || symptoms.join(", "), status: "진행 중", minutes: null, confidence: f.confidence || 0 };
     Records.add(rec);
-    $("#dxResult").dataset.state = "result";
-    $("#dxResult").innerHTML = `<h2>${esc(f.name)}</h2><p>${esc(f.cause)}</p><p class="small muted">접수 번호 ${esc(rec.id)}</p>`;
+    if ($("#dxResult")) {
+      $("#dxResult").dataset.state = "result";
+      $("#dxResult").innerHTML = `<h2>${esc(f.name)}</h2><p>${esc(f.cause)}</p><p class="small muted">접수 번호 ${esc(rec.id)}</p>`;
+    }
   }
 
   /* =========================================================
-     로그 분석 / 가이드 / 이력 (간단 가드 포함)
+     가이드 / 이력
      ========================================================= */
-  function renderGuides() { if (!requireLoggedIn("해결 가이드")) return; }
-  function renderHistory() { if (!requireLoggedIn("장애 이력")) return; }
+  function renderGuides() {
+    if ($("#gList") && !$("#gList").innerHTML.trim()) {
+      $("#gList").innerHTML = (window.FAULTS || []).map((f) => `<div class="guide"><h3>${esc(f.name)}</h3><p>${esc(f.cause)}</p></div>`).join("");
+    }
+  }
+  function renderHistory() {
+    if (!requireLoggedIn("장애 이력")) return;
+    const rows = Records.all();
+    const body = $("#hBody");
+    if (body) {
+      body.innerHTML = rows.map((r) => `<tr><td>${esc(fmt(r.date))}</td><td>${esc(r.school)}</td><td>${esc(r.place)}</td><td>${esc(r.faultName)}</td><td>${statusPill(r.status)}</td><td>${r.minutes != null ? `${r.minutes}분` : "-"}</td></tr>`).join("");
+    }
+  }
 
   /* =========================================================
      관리자 대시보드
      ========================================================= */
   let dashSchool = "";
-  const selectedPlaces = new Set();
   function renderDashboard() {
     if (!isAdmin()) {
       toast(!Auth.user() ? "관리자 로그인이 필요합니다" : "관리자 대시보드는 관리자만 이용할 수 있습니다");
@@ -936,7 +961,7 @@
   $("#tabA")?.addEventListener("click", () => renderLogin("admin"));
   $("#loginForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    const u = Auth.login($("#lgId").value.trim(), $("#lgPw").value, loginRole);
+    const u = Auth.login($("#lgId")?.value.trim(), $("#lgPw")?.value, loginRole);
     if (!u) { if ($("#lgErr")) $("#lgErr").textContent = "계정 정보를 확인해 주세요."; return; }
     renderWho();
     toast(`${u.name}님, 환영합니다`);
@@ -946,12 +971,10 @@
 
   /* ---------- 시작 ---------- */
   renderWho();
-  if (Auth.user()) {
-    Records.sync().catch(() => { });
-    Schools.sync().then((list) => {
-      const target = list?.[0] || resolveSchoolName();
-      return target ? Places.sync(target) : Promise.resolve([]);
-    }).catch(() => { });
-  }
+  Records.sync().catch(() => { });
+  Schools.sync().then((list) => {
+    const target = list?.[0] || resolveSchoolName();
+    return target ? Places.sync(target) : Promise.resolve([]);
+  }).catch(() => { });
   route();
 }
