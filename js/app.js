@@ -155,7 +155,12 @@
   };
 
   function apiBase() {
-    return (window.CONFIG?.API_BASE || "").trim().replace(/\/+$/, "");
+    const raw = (window.CONFIG?.API_BASE || "").trim().replace(/\/+$/, "");
+    if (!raw) return "";
+    if (typeof location !== "undefined" && raw === location.origin && !window.CONFIG?.ENABLE_SAME_ORIGIN_API) {
+      return "";
+    }
+    return raw;
   }
 
   /* ---------- 장애 이력 ---------- */
@@ -899,7 +904,7 @@
   }
 
   /* =========================================================
-     로그 분석
+     로그 분석 (로컬 요약 + 백엔드/Gemini API 해결 방안 + 폴백)
      ========================================================= */
   let logInit = false;
   function analyzeLogText(raw) {
@@ -920,25 +925,146 @@
     }
     if ($("#logOut")) {
       $("#logOut").classList.remove("hidden");
+      const prevAi = $("#logOut").querySelector("[data-ai-box]");
       $("#logOut").innerHTML = `
         <div class="panel">
           <h3>주요 오류 라인 (${Math.min(errLines.length, 12)}/${errLines.length})</h3>
           <pre style="white-space:pre-wrap;font-size:12px;margin-top:8px">${esc(errLines.slice(0, 12).join("\n") || "오류/경고 라인 없음")}</pre>
         </div>
       `;
+      if (prevAi) $("#logOut").appendChild(prevAi);
     }
+    return hits;
   }
+
+  function parseGeminiText(data) {
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return "";
+    return parts.map((p) => p?.text || "").join("").trim();
+  }
+
+  async function requestAiLogSolution(raw, localHits) {
+    const base = apiBase();
+    const customUrl = (window.CONFIG?.LOG_ANALYZE_URL || "").trim();
+    const endpoints = [
+      customUrl,
+      base ? `${base}/api/logs/analyze` : "",
+    ].filter((v, i, arr) => v && arr.indexOf(v) === i);
+
+    const payload = {
+      log: raw,
+      candidates: localHits.map((h) => ({ id: h.f.id, name: h.f.name, score: h.score })),
+    };
+
+    let lastErr = null;
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          lastErr = new Error(`${url} HTTP ${res.status}`);
+          continue;
+        }
+        const data = await res.json();
+        return {
+          source: "api",
+          cause: data.cause || data.summary || data.diagnosis || "AI 응답에서 원인을 확인했습니다.",
+          steps: Array.isArray(data.steps) && data.steps.length
+            ? data.steps
+            : (Array.isArray(data.solutions) ? data.solutions : []),
+          rawText: typeof data.text === "string" ? data.text : "",
+        };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    const geminiKey = (window.CONFIG?.GEMINI_API_KEY || "").trim();
+    const geminiModel = (window.CONFIG?.GEMINI_MODEL || "gemini-2.5-flash").trim();
+    if (geminiKey) {
+      try {
+        const prompt = [
+          "당신은 학교 유무선 네트워크 유지보수 엔지니어입니다.",
+          "아래 로그를 분석해 JSON으로만 답하세요: {\"cause\":\"추정 원인\",\"steps\":[\"조치 1\",\"조치 2\",\"조치 3\"]}",
+          raw,
+        ].join("\n");
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+        });
+        if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+        const data = await res.json();
+        const text = parseGeminiText(data);
+        const match = text.match(/\{[\s\S]*\}/);
+        if (match) {
+          const parsed = JSON.parse(match[0]);
+          return {
+            source: "gemini",
+            cause: parsed.cause || "Gemini 분석 결과입니다.",
+            steps: Array.isArray(parsed.steps) ? parsed.steps : [],
+            rawText: text,
+          };
+        }
+        return { source: "gemini", cause: "Gemini 분석 결과", steps: [], rawText: text };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    const top = localHits[0]?.f;
+    return {
+      source: "fallback",
+      error: lastErr?.message || "API 미연결",
+      cause: top?.cause || "로그 키워드와 일치하는 대표 장애를 찾지 못했습니다.",
+      steps: Array.isArray(top?.steps) && top.steps.length
+        ? top.steps
+        : ["DHCP 풀/임대 현황 확인", "해당 포트 링크 업/다운 및 루프 여부 점검", "AP 채널 간섭 및 RSSI 재측정"],
+    };
+  }
+
+  async function analyzeLogTextWithApi(raw) {
+    const hits = analyzeLogText(raw);
+    const out = $("#logOut");
+    if (!out) return;
+    out.classList.remove("hidden");
+    out.querySelector("[data-ai-box]")?.remove();
+
+    const box = document.createElement("div");
+    box.className = "panel";
+    box.dataset.aiBox = "1";
+    box.style.marginTop = "12px";
+    box.innerHTML = `<h3>AI 해결 방안</h3><p class="small muted">AI 분석 결과를 불러오는 중...</p>`;
+    out.appendChild(box);
+
+    const sol = await requestAiLogSolution(raw, hits);
+    const badge = sol.source === "fallback" ? "로컬 폴백" : (sol.source === "gemini" ? "Gemini" : "AI API");
+    const stepsHtml = sol.steps.length
+      ? `<ol style="margin:10px 0 0 20px">${sol.steps.map((st) => `<li>${esc(st)}</li>`).join("")}</ol>`
+      : (sol.rawText ? `<pre style="white-space:pre-wrap;font-size:13px;margin-top:8px">${esc(sol.rawText)}</pre>` : "");
+
+    box.innerHTML = `
+      <h3>AI 해결 방안 <span class="pill info">${esc(badge)}</span></h3>
+      ${sol.error ? `<p class="small muted" style="margin-top:6px">API 미연결(${esc(sol.error)})로 기본 가이드를 표시했습니다.</p>` : ""}
+      <p style="margin-top:8px"><b>추정 원인:</b> ${esc(sol.cause)}</p>
+      ${stepsHtml}
+    `;
+  }
+
   function initLogs() {
     if (logInit) return; logInit = true;
-    $("#logSample")?.addEventListener("click", () => {
+    $("#logSample")?.addEventListener("click", async () => {
       if ($("#logText")) $("#logText").value = window.SAMPLE_LOG || "";
       toast("샘플 로그를 불러왔습니다");
-      analyzeLogText($("#logText")?.value || "");
+      await analyzeLogTextWithApi($("#logText")?.value || "");
     });
-    $("#logRun")?.addEventListener("click", () => {
+    $("#logRun")?.addEventListener("click", async () => {
       const raw = ($("#logText")?.value || "").trim();
       if (!raw) { toast("로그를 입력하거나 샘플을 불러오세요"); return; }
-      analyzeLogText(raw);
+      await analyzeLogTextWithApi(raw);
     });
     $("#logFile")?.addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
@@ -946,7 +1072,7 @@
       const txt = await f.text();
       if ($("#logText")) $("#logText").value = txt;
       toast(`${f.name} 파일을 불러왔습니다`);
-      analyzeLogText(txt);
+      await analyzeLogTextWithApi(txt);
     });
   }
   function renderLogs() {
