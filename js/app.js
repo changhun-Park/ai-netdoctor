@@ -11,7 +11,6 @@
   const fmt = (d) => { d = new Date(d); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // 브라우저 저장소 (막혀 있으면 메모리에 보관)
   const mem = {};
   const store = {
     get(k, def) { try { const v = localStorage.getItem("nd_" + k); return v ? JSON.parse(v) : def; } catch { return k in mem ? mem[k] : def; } },
@@ -39,7 +38,7 @@
   const statusPill = (s) => `<span class="pill ${STATUS[s] || "gray"}">${esc(s)}</span>`;
   const faultById = (id) => (window.FAULTS || []).find((f) => f.id === id);
 
-  /* ---------- 로그인 (데모 계정, 실제 서비스에서는 FastAPI + JWT) ---------- */
+  /* ---------- 로그인 ---------- */
   const USERS = [
     { id: "teacher", pw: "1234", name: "교직원", role: "teacher", school: "" },
     { id: "admin", pw: "admin1234", name: "유지보수 관리자", role: "admin", school: "" },
@@ -92,7 +91,7 @@
     $(".feats")?.classList.toggle("no-admin", !admin);
   }
 
-  /* ---------- 장애 이력 데이터 (Supabase / FastAPI 연동) ---------- */
+  /* ---------- Supabase / FastAPI 연동 ---------- */
   const SB = {
     enabled() {
       return Boolean(window.CONFIG?.SUPABASE_REST_URL && window.CONFIG?.SUPABASE_KEY);
@@ -159,6 +158,7 @@
     return (window.CONFIG?.API_BASE || "").trim().replace(/\/+$/, "");
   }
 
+  /* ---------- 장애 이력 ---------- */
   const Records = {
     all() {
       const r = store.get("records", []);
@@ -205,17 +205,63 @@
             });
             return;
           }
-          if (SB.enabled()) {
-            await SB.req("POST", "incident_records", { body: SB.toDbRecord(enriched) });
-          }
+          if (SB.enabled()) await SB.req("POST", "incident_records", { body: SB.toDbRecord(enriched) });
         } catch (e) {
           console.warn("이력 저장 폴백:", e.message);
         }
       })();
     },
+    update(id, patch) {
+      const list = Records.all();
+      const i = list.findIndex((x) => x.id === id);
+      if (i > -1) {
+        Object.assign(list[i], patch);
+        store.set("records", list);
+      }
+      (async () => {
+        try {
+          if (apiBase()) {
+            await fetch(`${apiBase()}/api/records/${encodeURIComponent(id)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(patch),
+            });
+            return;
+          }
+          if (SB.enabled()) {
+            const dbPatch = {};
+            if ("status" in patch) dbPatch.status = patch.status;
+            if ("minutes" in patch) dbPatch.minutes = patch.minutes;
+            if ("ticket" in patch) dbPatch.ticket = patch.ticket;
+            if ("tel" in patch) dbPatch.tel = patch.tel;
+            if ("faultId" in patch) dbPatch.fault_id = patch.faultId;
+            if ("faultName" in patch) dbPatch.fault_name = patch.faultName;
+            if ("message" in patch) dbPatch.message = patch.message;
+            if ("confidence" in patch) dbPatch.confidence = patch.confidence;
+            await SB.req("PATCH", "incident_records", { query: `?id=eq.${encodeURIComponent(id)}`, body: dbPatch });
+          }
+        } catch (e) {
+          console.warn("이력 수정 폴백:", e.message);
+        }
+      })();
+    },
+    remove(id) {
+      store.set("records", Records.all().filter((x) => x.id !== id));
+      (async () => {
+        try {
+          if (apiBase()) {
+            await fetch(`${apiBase()}/api/records/${encodeURIComponent(id)}`, { method: "DELETE" });
+            return;
+          }
+          if (SB.enabled()) await SB.req("DELETE", "incident_records", { query: `?id=eq.${encodeURIComponent(id)}` });
+        } catch (e) {
+          console.warn("이력 삭제 폴백:", e.message);
+        }
+      })();
+    },
   };
 
-  /* ---------- 학교 목록 (Supabase schools 연동) ---------- */
+  /* ---------- 학교 목록 ---------- */
   const Schools = {
     all() {
       const saved = store.get("schools", null);
@@ -224,6 +270,23 @@
         return saved;
       }
       return Array.isArray(window.SCHOOLS) ? window.SCHOOLS : [];
+    },
+    async add(name) {
+      const clean = String(name || "").trim();
+      if (!clean) return { ok: false, reason: "empty" };
+      const list = [...Schools.all()];
+      if (list.includes(clean)) return { ok: false, reason: "duplicate" };
+      list.push(clean);
+      window.SCHOOLS = list;
+      store.set("schools", list);
+      if (!getPlacesMap()[clean]) setPlacesForSchool(clean, []);
+      if (!getExtraMap()[clean]) setExtraForSchool(clean, []);
+      try {
+        if (SB.enabled()) await SB.req("POST", "schools", { body: { name: clean } });
+      } catch (e) {
+        console.warn("학교 추가 동기화 폴백:", e.message);
+      }
+      return { ok: true, name: clean };
     },
     async sync() {
       try {
@@ -254,7 +317,7 @@
     },
   };
 
-  /* ---------- 학교별 장비/교실 목록 (devices 우선, places 폴백) ---------- */
+  /* ---------- 학교별 장비/교실 목록 ---------- */
   const FLOOR_SWITCH = {
     "1층": { id: "f1", label: "1층 라인", y: 130, baseX: 390 },
     "2층": { id: "f2", label: "2층 라인", y: 265, baseX: 390 },
@@ -314,6 +377,124 @@
     devices(school = "") {
       const sc = resolveSchoolName(school);
       return sc && Array.isArray(getExtraMap()[sc]) ? getExtraMap()[sc] : [];
+    },
+    getPoeSwitches(school = "") {
+      const sc = resolveSchoolName(school);
+      if (!sc) return [];
+      const fromExtra = Places.devices(sc).filter((d) => d.device === "PoE 스위치" || /^POE-/i.test(d.code || ""));
+      const seen = new Set(fromExtra.map((d) => String(d.code || d.label).toUpperCase()));
+      const fromPlaces = Places.all(sc)
+        .map(parseDeviceFromPlaceName)
+        .filter((p) => p && p.device === "PoE 스위치" && !seen.has(p.code.toUpperCase()));
+      return [...fromExtra, ...fromPlaces];
+    },
+    async add(school, placeName, meta = {}) {
+      const sc = resolveSchoolName(school);
+      const rawPlace = String(placeName || "").trim();
+      const devType = meta.deviceType || "무선 AP";
+      const isPoe = devType === "PoE 스위치";
+      const floor = meta.floor || "2층";
+      const sw = FLOOR_SWITCH[floor] || FLOOR_SWITCH["2층"];
+      const parentPoe = !isPoe && meta.parentPoe ? String(meta.parentPoe).trim() : "";
+      if (!sc) return { ok: false, reason: "no_school" };
+      const list = [...Places.all(sc)];
+      const extra = [...Places.devices(sc)];
+      const prefix = isPoe ? "PoE" : "AP";
+      const usedNums = new Set();
+      [...list, ...extra.map((d) => d.rawName || d.label || "")].forEach((item) => {
+        const m = String(item).match(new RegExp(`^${prefix}-(\\d+)`, "i"));
+        if (m) usedNums.add(parseInt(m[1], 10));
+      });
+      let num = parseInt(String(meta.codeNum || "").trim(), 10);
+      if (!Number.isFinite(num) || num <= 0) {
+        num = 1;
+        while (usedNums.has(num)) num += 1;
+      }
+      const code = `${prefix}-${num}`;
+      const label = rawPlace ? `${code} ${rawPlace}` : code;
+      const storeName = rawPlace || label;
+      if (list.some((x) => x.toLowerCase() === storeName.toLowerCase() || x.toLowerCase() === label.toLowerCase())) {
+        return { ok: false, reason: "duplicate" };
+      }
+      list.push(storeName);
+      setPlacesForSchool(sc, list);
+      extra.push({
+        id: "ex_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+        code,
+        parentId: isPoe ? sw.id : "",
+        parentLabel: isPoe ? sw.label : parentPoe,
+        school: sc,
+        floor,
+        switchId: sw.id,
+        x: sw.baseX,
+        y: sw.y,
+        label,
+        device: devType,
+        betweenText: parentPoe ? `${parentPoe} 연결` : `${sw.label} 연결`,
+        big: isPoe,
+        st: "ok",
+        place: storeName,
+        rawName: storeName,
+      });
+      setExtraForSchool(sc, extra);
+      try {
+        if (SB.enabled()) {
+          await SB.req("POST", "devices", {
+            body: { name: storeName, school: sc, device_type: isPoe ? "poe" : "ap", code, floor, parent_poe: parentPoe || null },
+          });
+        }
+      } catch (e) {
+        console.warn("장비 추가 동기화 폴백:", e.message);
+      }
+      return { ok: true, name: storeName, code, label };
+    },
+    async rename(school, oldName, newName) {
+      const sc = resolveSchoolName(school);
+      const oldClean = String(oldName || "").trim();
+      const newClean = String(newName || "").trim();
+      if (!sc || !oldClean || !newClean) return { ok: false, reason: "empty" };
+      const list = [...Places.all(sc)];
+      const idx = list.findIndex((x) => x === oldClean);
+      if (idx === -1) return { ok: false, reason: "not_found" };
+      if (list.some((x, i) => i !== idx && x.toLowerCase() === newClean.toLowerCase())) return { ok: false, reason: "duplicate" };
+      list[idx] = newClean;
+      setPlacesForSchool(sc, list);
+      const extra = Places.devices(sc).map((d) => {
+        if (d.rawName !== oldClean && d.place !== oldClean && d.label !== oldClean) return d;
+        const code = d.code || parseDeviceFromPlaceName(newClean)?.code || "";
+        return { ...d, rawName: newClean, place: newClean, label: code ? `${code} ${newClean}` : newClean };
+      });
+      setExtraForSchool(sc, extra);
+      try {
+        if (SB.enabled()) {
+          await SB.req("PATCH", "devices", {
+            query: `?school=eq.${encodeURIComponent(sc)}&name=eq.${encodeURIComponent(oldClean)}`,
+            body: { name: newClean },
+          });
+        }
+      } catch (e) {
+        console.warn("장비 이름 변경 폴백:", e.message);
+      }
+      return { ok: true, name: newClean };
+    },
+    async removeMany(school, names) {
+      const sc = resolveSchoolName(school);
+      const targets = new Set((names || []).map((x) => String(x || "").trim()).filter(Boolean));
+      if (!sc || !targets.size) return 0;
+      const list = Places.all(sc).filter((x) => !targets.has(x));
+      setPlacesForSchool(sc, list);
+      const extra = Places.devices(sc).filter((d) => !targets.has(d.rawName) && !targets.has(d.place) && !targets.has(d.label));
+      setExtraForSchool(sc, extra);
+      for (const n of targets) {
+        try {
+          if (SB.enabled()) {
+            await SB.req("DELETE", "devices", { query: `?school=eq.${encodeURIComponent(sc)}&name=eq.${encodeURIComponent(n)}` });
+          }
+        } catch (e) {
+          console.warn("장비 삭제 폴백:", e.message);
+        }
+      }
+      return targets.size;
     },
     async sync(school = "") {
       const sc = resolveSchoolName(school);
@@ -718,7 +899,7 @@
   }
 
   /* =========================================================
-     로그 분석 (#logText, #logRun, #logFile, #logSample, #logSummary, #logOut)
+     로그 분석
      ========================================================= */
   let logInit = false;
   function analyzeLogText(raw) {
@@ -726,10 +907,7 @@
     const errLines = lines.filter((l) => /\b(ERROR|WARN|FAIL|TIMEOUT|DOWN)\b/i.test(l));
     const lower = raw.toLowerCase();
     const hits = (window.FAULTS || [])
-      .map((f) => ({
-        f,
-        score: (f.keys || []).reduce((acc, k) => acc + (lower.includes(String(k).toLowerCase()) ? 1 : 0), 0),
-      }))
+      .map((f) => ({ f, score: (f.keys || []).reduce((acc, k) => acc + (lower.includes(String(k).toLowerCase()) ? 1 : 0), 0) }))
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, 4);
@@ -796,9 +974,11 @@
   }
 
   /* =========================================================
-     관리자 대시보드
+     관리자 대시보드 (학교·PoE/AP 추가/이름변경/삭제·이력처리)
      ========================================================= */
   let dashSchool = "";
+  let selectedDevices = new Set();
+
   function renderDashboard() {
     if (!isAdmin()) {
       toast(!Auth.user() ? "관리자 로그인이 필요합니다" : "관리자 대시보드는 관리자만 이용할 수 있습니다");
@@ -809,18 +989,204 @@
     Promise.all([Records.sync(), Schools.sync(), targetSc ? Places.sync(targetSc) : Promise.resolve([])]).then(() => drawDashboard());
     drawDashboard();
   }
+
   function drawDashboard() {
     if (!isAdmin()) return;
     const wrap = $("#dashBody");
     if (!wrap) return;
+
     const schools = Schools.all();
     dashSchool = (dashSchool && schools.includes(dashSchool) ? dashSchool : "") || schools[0] || "";
+    const recs = Records.all();
+    const openCount = recs.filter((r) => r.status !== "자동 복구" && r.status !== "가이드 해결").length;
+    const onsiteCount = recs.filter((r) => r.status === "출동 요청").length;
     const places = dashSchool ? Places.all(dashSchool) : [];
-    wrap.innerHTML = `<div class="panel"><h2>학교·장비 관리 (${esc(dashSchool)})</h2><p class="small muted">등록 장비 ${places.length}개 · 이력 ${Records.all().length}건</p></div>`;
+    const poes = dashSchool ? Places.getPoeSwitches(dashSchool) : [];
+    const schoolRecs = recs.filter((r) => r.school === dashSchool).slice(0, 15);
+
+    wrap.innerHTML = `
+      <div class="kpis">
+        <div class="kpi"><div class="l">전체 접수</div><div class="v">${recs.length}<small>건</small></div></div>
+        <div class="kpi"><div class="l">미해결/진행 중</div><div class="v">${openCount}<small>건</small></div></div>
+        <div class="kpi"><div class="l">출동 요청</div><div class="v">${onsiteCount}<small>건</small></div></div>
+        <div class="kpi"><div class="l">선택 학교 장비</div><div class="v">${places.length}<small>개</small></div></div>
+      </div>
+
+      <div class="dash">
+        <div class="panel">
+          <div class="dash-h">
+            <h2>학교·장비 관리</h2>
+            <span class="live">실시간 연동</span>
+          </div>
+
+          <div class="row2" style="margin-bottom:14px">
+            <div>
+              <label class="f" for="dashSchoolSel">관리 대상 학교</label>
+              <select class="in" id="dashSchoolSel">
+                ${schools.map((s) => `<option value="${esc(s)}" ${s === dashSchool ? "selected" : ""}>${esc(s)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="f" for="dashNewSchool">새 학교 추가</label>
+              <div style="display:flex;gap:8px">
+                <input class="in" id="dashNewSchool" placeholder="예: 세종중학교" />
+                <button type="button" class="btn primary sm" id="dashAddSchoolBtn">추가</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="row2" style="margin-bottom:14px">
+            <div>
+              <label class="f" for="dashDevType">장비 구분</label>
+              <select class="in" id="dashDevType">
+                <option value="무선 AP">무선 AP</option>
+                <option value="PoE 스위치">PoE 스위치</option>
+              </select>
+            </div>
+            <div>
+              <label class="f" for="dashDevFloor">층</label>
+              <select class="in" id="dashDevFloor">
+                <option value="1층">1층</option>
+                <option value="2층" selected>2층</option>
+                <option value="3층">3층</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="row2" style="margin-bottom:14px">
+            <div>
+              <label class="f" for="dashDevParent">상위 PoE 스위치 (AP 선택 시)</label>
+              <select class="in" id="dashDevParent">
+                <option value="">층 라인 직접 연결</option>
+                ${poes.map((p) => `<option value="${esc(p.code || p.label)}">${esc(p.label || p.code)}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="f" for="dashDevNum">장비 번호 (선택)</label>
+              <input class="in" id="dashDevNum" placeholder="예: 9" />
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+            <input class="in" id="dashDevName" style="flex:1;min-width:180px" placeholder="교실/위치 이름 (예: 3-2반, 도서관)" />
+            <button type="button" class="btn primary" id="dashAddDevBtn">장비 등록</button>
+            <button type="button" class="btn ghost" id="dashRenameBtn">이름 변경</button>
+            <button type="button" class="btn red" id="dashDelSelBtn">선택 삭제</button>
+          </div>
+
+          <div class="chips" id="dashPlaceChips">
+            ${places.map((p) => {
+              const checked = selectedDevices.has(p);
+              return `<button type="button" class="chip" data-dev-name="${esc(p)}" aria-pressed="${checked ? "true" : "false"}">${esc(p)}</button>`;
+            }).join("") || `<span class="small muted">등록된 장비가 없습니다.</span>`}
+          </div>
+        </div>
+
+        <div class="panel recent">
+          <h2>학교 장애 이력 빠른 처리 (${esc(dashSchool || "-")})</h2>
+          <ul>
+            ${schoolRecs.map((r) => `
+              <li>
+                <div>
+                  <b>${esc(r.place || "-")}</b> · ${esc(r.faultName)}
+                  <small>${esc(fmt(r.date))} · ${esc(r.ticket ? `티켓 ${r.ticket}` : (r.message || ""))}</small>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <select class="in sm" data-rec-status="${esc(r.id)}" style="width:auto;min-height:34px;padding:4px 8px">
+                    ${["진행 중", "자동 복구", "가이드 해결", "출동 요청"].map((st) => `<option value="${st}" ${r.status === st ? "selected" : ""}>${st}</option>`).join("")}
+                  </select>
+                  <button type="button" class="btn ghost sm" data-rec-del="${esc(r.id)}">삭제</button>
+                </div>
+              </li>
+            `).join("") || `<li class="small muted">이력이 없습니다.</li>`}
+          </ul>
+        </div>
+      </div>
+    `;
+
+    $("#dashSchoolSel")?.addEventListener("change", async (e) => {
+      dashSchool = e.target.value;
+      selectedDevices.clear();
+      store.set("active_school", dashSchool);
+      await Places.sync(dashSchool);
+      drawDashboard();
+    });
+
+    $("#dashAddSchoolBtn")?.addEventListener("click", async () => {
+      const res = await Schools.add($("#dashNewSchool")?.value);
+      if (!res.ok) { toast(res.reason === "duplicate" ? "이미 있는 학교입니다" : "학교 이름을 입력하세요"); return; }
+      dashSchool = res.name;
+      selectedDevices.clear();
+      store.set("active_school", res.name);
+      toast(`${res.name} 추가됨`);
+      drawDashboard();
+    });
+
+    $("#dashAddDevBtn")?.addEventListener("click", async () => {
+      const res = await Places.add(dashSchool, $("#dashDevName")?.value, {
+        deviceType: $("#dashDevType")?.value || "무선 AP",
+        floor: $("#dashDevFloor")?.value || "2층",
+        parentPoe: $("#dashDevParent")?.value || "",
+        codeNum: $("#dashDevNum")?.value || "",
+      });
+      if (!res.ok) { toast(res.reason === "duplicate" ? "이미 등록된 장비입니다" : "장비 등록 실패"); return; }
+      if ($("#dashDevName")) $("#dashDevName").value = "";
+      if ($("#dashDevNum")) $("#dashDevNum").value = "";
+      toast(`${res.label} 등록됨`);
+      drawDashboard();
+    });
+
+    $$("[data-dev-name]", wrap).forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const name = chip.dataset.devName;
+        if (selectedDevices.has(name)) selectedDevices.delete(name);
+        else selectedDevices.add(name);
+        drawDashboard();
+      });
+    });
+
+    $("#dashRenameBtn")?.addEventListener("click", async () => {
+      const arr = [...selectedDevices];
+      if (arr.length !== 1) { toast("이름을 바꿀 장비를 1개만 선택하세요"); return; }
+      const next = prompt("새 장비/교실 이름을 입력하세요", arr[0]);
+      if (!next || !next.trim()) return;
+      const res = await Places.rename(dashSchool, arr[0], next.trim());
+      if (!res.ok) { toast("이름 변경 실패 (중복 확인)"); return; }
+      selectedDevices.clear();
+      toast("장비 이름이 변경되었습니다");
+      drawDashboard();
+    });
+
+    $("#dashDelSelBtn")?.addEventListener("click", async () => {
+      if (!selectedDevices.size) { toast("삭제할 장비를 선택하세요"); return; }
+      const cnt = await Places.removeMany(dashSchool, [...selectedDevices]);
+      selectedDevices.clear();
+      toast(`${cnt}개 장비를 삭제했습니다`);
+      drawDashboard();
+    });
+
+    $$("[data-rec-status]", wrap).forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const patch = { status: sel.value };
+        if (sel.value === "출동 요청") patch.ticket = "T" + Date.now().toString().slice(-6);
+        if (sel.value === "자동 복구" || sel.value === "가이드 해결") patch.minutes = 5;
+        Records.update(sel.dataset.recStatus, patch);
+        toast("처리 상태를 반영했습니다");
+        drawDashboard();
+      });
+    });
+
+    $$("[data-rec-del]", wrap).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        Records.remove(btn.dataset.recDel);
+        toast("이력을 삭제했습니다");
+        drawDashboard();
+      });
+    });
   }
 
   /* =========================================================
-     로그인 (#lgHint에 데모 계정 안내 + 자동 입력)
+     로그인
      ========================================================= */
   let loginRole = "teacher";
   function renderDemoHint(role) {
